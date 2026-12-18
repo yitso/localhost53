@@ -20,6 +20,7 @@ jobs:
       - run: |
           test -z "$(gofmt -l .)"
           go vet ./...
+          command -v dbus-daemon
           go test -race ./...
           go build -o localhost53 ./cmd/localhost53
       - name: Isolated IPv4 routing and DNS

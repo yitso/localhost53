@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"sync"
 	"time"
 
@@ -92,8 +93,9 @@ func (t *transport) exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) 
 			return nil, err
 		}
 		var b []byte
+		var age uint32
 		if t.cfg.Type == "doh" {
-			b, err = t.https(ctx, wire)
+			b, age, err = t.https(ctx, wire)
 		} else {
 			b, err = t.quic(ctx, wire)
 		}
@@ -103,6 +105,9 @@ func (t *transport) exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) 
 		res := new(dns.Msg)
 		if err = res.Unpack(b); err != nil || res.Id != 0 {
 			return nil, errors.New("invalid encrypted DNS response")
+		}
+		if age > 0 {
+			reduceTTL(res, age)
 		}
 		res.Id = q.Id
 		return res, nil
@@ -157,27 +162,34 @@ func (t *transport) dotQuery(ctx context.Context, q *dns.Msg) (*dns.Msg, error) 
 
 const wireType = "application/dns-message"
 
-func (t *transport) https(ctx context.Context, b []byte) ([]byte, error) {
+func (t *transport) https(ctx context.Context, b []byte) ([]byte, uint32, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.cfg.URL, bytes.NewReader(b))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", wireType)
 	req.Header.Set("Accept", wireType)
 	resp, err := t.http.RoundTrip(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || media != wireType || resp.StatusCode != http.StatusOK {
-		return nil, errors.New("invalid DoH response")
+		return nil, 0, errors.New("invalid DoH response")
+	}
+	var age uint64
+	if value := resp.Header.Get("Age"); value != "" {
+		age, err = strconv.ParseUint(value, 10, 32)
+		if err != nil {
+			return nil, 0, errors.New("invalid DoH Age header")
+		}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
 	if len(body) > 65535 {
-		return nil, errors.New("oversized DoH response")
+		return nil, 0, errors.New("oversized DoH response")
 	}
-	return body, err
+	return body, uint32(age), err
 }
 
 func (t *transport) quic(ctx context.Context, b []byte) ([]byte, error) {

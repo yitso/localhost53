@@ -69,15 +69,8 @@ func host(c *config.Config, owner string) (nl.Link, []netip.Addr, error) {
 		if a.LinkIndex == lan.Attrs().Index && a.IPNet.String() == s.Address.String() {
 			hasLAN = true
 		}
-		for _, u := range c.DNS.Upstream {
-			if u.Addr() == ip {
-				return nil, nil, fmt.Errorf("local upstream: %s", ip)
-			}
-		}
-		for _, r := range c.DNS.Resolvers {
-			if r.Address.Addr() == ip || slices.Contains(r.Bootstrap, ip) {
-				return nil, nil, fmt.Errorf("local DNS server for %s", r.Name)
-			}
+		if err := checkLocalDNS(c, ip); err != nil {
+			return nil, nil, err
 		}
 		for _, e := range c.Egress {
 			if e.Gateway == ip || e.Probe.Addr() == ip {
@@ -187,21 +180,22 @@ func CheckUpstreams(c *config.Config) error {
 		return err
 	}
 	for _, a := range as {
-		ip := address(a.IP)
-		for _, up := range c.DNS.Upstream {
-			if up.Addr() == ip {
-				return fmt.Errorf("local upstream: %s", ip)
-			}
+		if err := checkLocalDNS(c, address(a.IP)); err != nil {
+			return err
 		}
-		for _, r := range c.DNS.Resolvers {
-			if r.Address.Addr() == ip {
-				return fmt.Errorf("local resolver %s", r.Name)
-			}
-			for _, bootstrap := range r.Bootstrap {
-				if ip == bootstrap {
-					return fmt.Errorf("local bootstrap for %s", r.Name)
-				}
-			}
+	}
+	return nil
+}
+
+func checkLocalDNS(c *config.Config, ip netip.Addr) error {
+	for _, up := range c.DNS.Upstream {
+		if up.Addr() == ip {
+			return fmt.Errorf("local upstream: %s", ip)
+		}
+	}
+	for _, r := range c.DNS.Resolvers {
+		if r.Address.Addr() == ip || slices.Contains(r.Bootstrap, ip) {
+			return fmt.Errorf("local DNS server for %s", r.Name)
 		}
 	}
 	return nil

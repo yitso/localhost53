@@ -114,14 +114,18 @@ func age(e entry, now time.Time) *dns.Msg {
 		return nil
 	}
 	r := e.msg.Copy()
+	reduceTTL(r, elapsed)
+	return r
+}
+
+func reduceTTL(r *dns.Msg, elapsed uint32) {
 	for _, section := range [][]dns.RR{r.Answer, r.Ns, r.Extra} {
 		for _, rr := range section {
 			if rr.Header().Rrtype != dns.TypeOPT {
-				rr.Header().Ttl -= elapsed
+				rr.Header().Ttl -= min(rr.Header().Ttl, elapsed)
 			}
 		}
 	}
-	return r
 }
 
 func (s session) lookup(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {

@@ -38,7 +38,12 @@ func TestSecureTransports(t *testing.T) {
 			t.Error("invalid DoH query")
 			return
 		}
-		resp, _ := answer(q, 11).Pack()
+		msg := answer(q, 11)
+		msg.Ns = answer(q, 10).Answer
+		msg.Ns[0].Header().Ttl = 2
+		msg.SetEdns0(1232, true)
+		resp, _ := msg.Pack()
+		w.Header().Set("Age", "25")
 		w.Header().Set("Content-Type", wireType)
 		w.Write(resp)
 	}))
@@ -55,6 +60,9 @@ func TestSecureTransports(t *testing.T) {
 		a, err := tr.exchange(context.Background(), q)
 		if err != nil || !validResponse(a, q) || ip(a.Answer[0].(*dns.A)).As4()[3] != last {
 			t.Fatalf("%s: %v, %v", r.Type, a, err)
+		}
+		if r.Type == "doh" && (a.Answer[0].Header().Ttl != 95 || a.Ns[0].Header().Ttl != 0 || !a.IsEdns0().Do()) {
+			t.Fatalf("wrong TTL or OPT after DoH Age adjustment: %v", a)
 		}
 	}
 	check(ap, config.Resolver{Type: "doh", URL: u}, 11)

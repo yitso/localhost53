@@ -96,7 +96,7 @@ func execute(args []string) error {
 			}
 		}
 		if c.Web.Listen.IsValid() {
-			fmt.Printf("Local Web UI http://%s (token %s/web.token, reload=%t)\n", c.Web.Listen, *dir, c.Web.AllowReload)
+			fmt.Printf("Local Web UI http://%s (token %s/web.token, reload=%t, edit=%t)\n", c.Web.Listen, *dir, c.Web.AllowReload, c.Web.AllowEdit)
 		}
 		p := c.DNS.VIP
 		if p.Enabled {
@@ -197,8 +197,15 @@ func run(c *config.Config, dir, path string) (result error) {
 		})
 		defer h.Close()
 		probeCtx, stopProbes := context.WithCancel(ctx)
-		defer stopProbes()
-		go h.Monitor(probeCtx)
+		probesDone := make(chan struct{})
+		go func() {
+			defer close(probesDone)
+			h.Monitor(probeCtx)
+		}()
+		defer func() {
+			stopProbes()
+			<-probesDone
+		}()
 		defer secure.serve(h, failed)()
 		for _, srv := range []*dns.Server{{PacketConn: udp, UDPSize: 4096}, {Listener: tcp}} {
 			srv.Handler = h
