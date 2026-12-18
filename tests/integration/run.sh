@@ -2,7 +2,7 @@
 # Run from repo root on a disposable Linux runner with root privileges.
 set -euo pipefail
 test "$(id -u)" = 0
-for t in ip nft dig curl python3; do command -v "$t"; done
+for t in ip nft dig curl python3 openssl; do command -v "$t"; done
 dir=$(mktemp -d)
 prefix="l53-$$"
 ns() { ip netns exec "$prefix-$1" "${@:2}"; }
@@ -47,21 +47,23 @@ ns other ip addr add 192.168.50.101/24 dev eth0
 for n in client other gw; do ns "$n" ip route add default via 192.168.50.1; done
 for n in alt router; do
   ns "$n" ip addr add 198.51.100.10/32 dev lo
-  ip netns exec "$prefix-$n" python3 tests/integration/endpoint.py &
+  ip netns exec "$prefix-$n" python3 tests/integration/endpoint.py "$n" &
 done
 ns gw sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.send_redirects=0 net.ipv4.conf.eth0.send_redirects=0
 for n in all eth0 eth1; do ns gw sysctl -qw "net.ipv4.conf.$n.rp_filter=2"; done
 ns gw nft add table ip unrelated
 ns gw ip rule add priority 11234 fwmark 77 table 555
 ns gw ip addr add 192.168.50.220/32 dev eth0
-cat > "$dir/cfg" <<'YAML'
-web: {listen: 127.0.0.1:8053, allow_reload: true}
+openssl req -newkey rsa:2048 -nodes -x509 -days 1 -subj /CN=gateway.test -addext subjectAltName=IP:192.168.50.2 -keyout "$dir/key" -out "$dir/cert" 2>/dev/null
+cat > "$dir/cfg" <<YAML
+web: {listen: 127.0.0.1:8053, allow_reload: true, allow_edit: true}
 server:
   lan_interface: eth0
   address: 192.168.50.2/24
   allowed_clients: [192.168.50.100/32]
 dns:
   enabled: true
+  encrypted: {dot_port: 853, doh_port: 8443, certificate: $dir/cert, private_key: $dir/key}
   upstream: ["192.168.50.1:5353"]
   virtual_ip: {enabled: true, pool_start: 192.168.50.240, pool_end: 192.168.50.241}
 gateway: {enabled: true, default_egress: home}
@@ -162,8 +164,14 @@ for ip in ("198.51.100.10", "192.168.50.240"):
     payload, peer = s.recvfrom(256)
     assert peer == (ip, 8002) and payload == b"172.20.0.2", (peer, payload)
 PY
+ns gw python3 tests/integration/edit.py "$dir/state/web.token"
+ns client python3 tests/integration/encrypted.py "$dir/cert"
+test "$(ns client dig +short @192.168.50.2 home.test)" = 203.0.113.20
+test "$(ns client dig +short @192.168.50.2 split.test)" = 203.0.113.21
 ns gw ip link set eth1 down
 sleep 2
+ns client dig +tries=1 +time=5 @192.168.50.2 split.test | grep SERVFAIL
+test "$(ns client dig +short @192.168.50.2 backup.test)" = 203.0.113.20
 if http client "$real"; then exit 1; fi
 if http client "$vip"; then exit 1; fi
 test "$(http other "$real")" = 192.168.50.101

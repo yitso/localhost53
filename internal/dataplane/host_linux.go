@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,6 +72,11 @@ func host(c *config.Config, owner string) (nl.Link, []netip.Addr, error) {
 		for _, u := range c.DNS.Upstream {
 			if u.Addr() == ip {
 				return nil, nil, fmt.Errorf("local upstream: %s", ip)
+			}
+		}
+		for _, r := range c.DNS.Resolvers {
+			if r.Address.Addr() == ip || slices.Contains(r.Bootstrap, ip) {
+				return nil, nil, fmt.Errorf("local DNS server for %s", r.Name)
 			}
 		}
 		for _, e := range c.Egress {
@@ -169,6 +175,33 @@ func attach(lan nl.Link, ips []netip.Addr, label string) error {
 	for _, ip := range ips {
 		if err := nl.AddrAdd(lan, &nl.Addr{IPNet: &net.IPNet{IP: ip.AsSlice(), Mask: net.CIDRMask(32, 32)}, Label: label, Flags: unix.IFA_F_NOPREFIXROUTE}); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// CheckUpstreams also runs on policy edits, before publishing any changes.
+func CheckUpstreams(c *config.Config) error {
+	as, err := nl.AddrList(nil, nl.FAMILY_V4)
+	if err != nil {
+		return err
+	}
+	for _, a := range as {
+		ip := address(a.IP)
+		for _, up := range c.DNS.Upstream {
+			if up.Addr() == ip {
+				return fmt.Errorf("local upstream: %s", ip)
+			}
+		}
+		for _, r := range c.DNS.Resolvers {
+			if r.Address.Addr() == ip {
+				return fmt.Errorf("local resolver %s", r.Name)
+			}
+			for _, bootstrap := range r.Bootstrap {
+				if ip == bootstrap {
+					return fmt.Errorf("local bootstrap for %s", r.Name)
+				}
+			}
 		}
 	}
 	return nil

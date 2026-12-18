@@ -94,6 +94,7 @@ function toast(text) {
   toastTimer = setTimeout(() => ($('toast').hidden = true), 5000);
 }
 function logout() {
+  window.clearDraft?.();
   token = '';
   data = null;
   filter = '';
@@ -443,12 +444,22 @@ function dns() {
     chart() +
     details('解析设置', [
       ['监听地址', data.Server.Address.split('/')[0] + ':53'],
-      ['协议', 'UDP / TCP'],
+      [
+        '协议',
+        [
+          'UDP / TCP',
+          d.Encrypted?.DoTPort ? 'DoT · ' + d.Encrypted.DoTPort : '',
+          d.Encrypted?.DoHPort ? 'DoH · ' + d.Encrypted.DoHPort : '',
+        ]
+          .filter(Boolean)
+          .join(' / '),
+      ],
       ['并发上限', d.Concurrency],
       ['缓存上限', d.Cache || '已禁用'],
-      ['上游服务器', d.Upstream.join(' · ')],
+      [d.DefaultResolver ? '默认解析器' : '上游服务器', d.DefaultResolver || d.Upstream?.join(' · ')],
     ]) +
     '</div>' +
+    dnsPolicies(d) +
     details('启动以来的统计', [
       ['客户端查询', fmt(data.Stats.Total.Queries)],
       ['解析失败（SERVFAIL）', fmt(data.Stats.Total.Failures)],
@@ -488,6 +499,20 @@ function render() {
   };
   const position = view.querySelector('.scroll')?.scrollLeft || 0;
   view.innerHTML = content[page]();
+  if (['dns', 'rules', 'exits', 'settings'].includes(page)) {
+    const tools = document.createElement('div');
+    tools.className = 'row edit-link';
+    if (data.AllowEdit) {
+      tools.innerHTML =
+        '<span class="muted">修改后可预览 YAML 并校验配置</span><button id="open-editor">' +
+        icon('config') +
+        '编辑配置</button>';
+      tools.querySelector('button').onclick = () => openEditor(page);
+    } else
+      tools.innerHTML =
+        '<span class="muted">只读模式 · 如需编辑，请在 YAML 中启用 web.allow_edit 并重启。</span>';
+    view.prepend(tools);
+  }
   if (view.querySelector('.scroll')) view.querySelector('.scroll').scrollLeft = position;
   labelColumns();
   if ($('chart')) plot();
@@ -558,7 +583,10 @@ $('evaluate').onsubmit = async (e) => {
     res.textContent =
       (x.Rule ? '命中第 ' + x.Rule + ' 条规则' : '未命中规则') +
       ' · ' +
-      (x.Egress ? '配置出口 ' + x.Egress : '无默认出口');
+      (x.Egress ? '配置出口 ' + x.Egress : '无默认出口') +
+      (x.Resolver
+        ? '\nDNS · ' + (x.DNSRule ? '第 ' + x.DNSRule + ' 条规则' : '默认解析器') + ' → ' + x.Resolver
+        : '');
   } catch (e) {
     res.className = '';
     res.textContent = e.message;

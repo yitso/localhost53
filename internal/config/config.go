@@ -28,6 +28,7 @@ type Config struct {
 type Web struct {
 	Listen      netip.AddrPort
 	AllowReload bool `yaml:"allow_reload"`
+	AllowEdit   bool `yaml:"allow_edit"`
 }
 type Server struct {
 	LAN      string `yaml:"lan_interface"`
@@ -38,8 +39,9 @@ type Server struct {
 }
 
 type DNS struct {
+	DNSPolicy   `yaml:",inline"`
+	Encrypted   Encrypted
 	Enabled     bool
-	Upstream    []netip.AddrPort
 	Concurrency int
 	Cache       int  `yaml:"cache_size"`
 	VIP         Pool `yaml:"virtual_ip"`
@@ -184,7 +186,7 @@ func (s Server) Host(a netip.Addr) bool {
 
 func (c *Config) validate() error {
 	w := c.Web
-	if (w.Listen.IsValid() && (w.Listen.Addr() != netip.MustParseAddr("127.0.0.1") || w.Listen.Port() < 1024)) || w.AllowReload && !w.Listen.IsValid() {
+	if (w.Listen.IsValid() && (w.Listen.Addr() != netip.MustParseAddr("127.0.0.1") || w.Listen.Port() < 1024)) || (w.AllowReload || w.AllowEdit) && !w.Listen.IsValid() {
 		return fmt.Errorf("web.listen must be 127.0.0.1 with port 1024..65535 to enable the console")
 	}
 	s, d, p, g := c.Server, c.DNS, c.DNS.VIP, c.Gateway
@@ -199,7 +201,7 @@ func (c *Config) validate() error {
 	if s.Shift < 0 || s.Shift > 24 || s.Priority < 1 || s.Priority > 32000 {
 		return fmt.Errorf("invalid mark_shift or rule_priority")
 	}
-	if !d.Enabled && !g.Enabled || d.Enabled && len(d.Upstream) == 0 || len(d.Upstream) > 8 || d.Concurrency < 1 || d.Concurrency > 512 || d.Cache < 0 || d.Cache > 16384 {
+	if !d.Enabled && !g.Enabled || d.Enabled && len(d.Upstream)+len(d.Resolvers) == 0 || len(d.Upstream) > 8 || d.Concurrency < 1 || d.Concurrency > 512 || d.Cache < 0 || d.Cache > 16384 {
 		return fmt.Errorf("invalid mode, DNS limits or upstream count")
 	}
 	if p.TTL < 1 || p.TTL > 3600 || p.Grace < 30 || p.Grace > 86400 {
@@ -252,6 +254,9 @@ func (c *Config) validate() error {
 	}
 	if _, ok := names[g.Default]; g.Enabled != ok || !g.Enabled && g.Default != "" {
 		return fmt.Errorf("invalid default_egress")
+	}
+	if err := c.validateDNS(names); err != nil {
+		return err
 	}
 	if c.GeoFile != "" {
 		b, err := os.ReadFile(c.GeoFile)

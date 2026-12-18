@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -74,6 +75,11 @@ func execute(args []string) error {
 	if err != nil {
 		return err
 	}
+	if enc := c.DNS.Encrypted; enc.Certificate != "" {
+		if _, err := tls.LoadX509KeyPair(enc.Certificate, enc.PrivateKey); err != nil {
+			return err
+		}
+	}
 	switch args[0] {
 	case "validate":
 		fmt.Println("configuration valid")
@@ -82,6 +88,12 @@ func execute(args []string) error {
 		fmt.Printf("nft table ip localhost53: classify, translate, guard, source, local on %s, mask %#x\n", c.Server.LAN, c.Server.Mask())
 		if c.DNS.Enabled {
 			fmt.Printf("UDP/TCP %s:53\n", c.Server.Address.Addr())
+			if enc := c.DNS.Encrypted; enc.Certificate != "" {
+				fmt.Printf("LAN DoT port %d, DoH port %d (0 disabled)\n", enc.DoTPort, enc.DoHPort)
+			}
+			for _, r := range c.DNS.Resolvers {
+				fmt.Printf("resolver %s via %s, egress=%s fallback=%s\n", r.Name, r.Type, r.Egress, r.Fallback)
+			}
 		}
 		if c.Web.Listen.IsValid() {
 			fmt.Printf("Local Web UI http://%s (token %s/web.token, reload=%t)\n", c.Web.Listen, *dir, c.Web.AllowReload)
@@ -99,14 +111,18 @@ func execute(args []string) error {
 	return run(c, *dir, *path)
 }
 
-func listeners(c *config.Config) (net.PacketConn, net.Listener, error) {
-	lc := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
+func lanConfig(c *config.Config) net.ListenConfig {
+	return net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
 		var err error
 		if e := raw.Control(func(fd uintptr) { err = unix.BindToDevice(int(fd), c.Server.LAN) }); e != nil {
 			return e
 		}
 		return err
 	}}
+}
+
+func listeners(c *config.Config) (net.PacketConn, net.Listener, error) {
+	lc := lanConfig(c)
 	addr := c.Server.Address.Addr().String() + ":53"
 	udp, err := lc.ListenPacket(context.Background(), "udp4", addr)
 	if err != nil {
@@ -136,6 +152,14 @@ func run(c *config.Config, dir, path string) (result error) {
 		defer udp.Close()
 		defer tcp.Close()
 	}
+	var secure secureDNS
+	defer secure.close()
+	if err := secure.listen(c); err != nil {
+		return err
+	}
+	if err := dataplane.CheckUpstreams(c); err != nil {
+		return err
+	}
 	var console net.Listener
 	var token string
 	if c.Web.Listen.IsValid() {
@@ -156,10 +180,26 @@ func run(c *config.Config, dir, path string) (result error) {
 	}
 	defer func() { result = errors.Join(result, k.Cleanup()) }()
 	manager := fakeip.New(c, state, k)
-	failed := make(chan error, 2)
+	failed := make(chan error, 4)
 	var h *resolver.Handler
 	if c.DNS.Enabled {
 		h = resolver.New(manager)
+		h.SetRoute(func(name string) (resolver.Route, error) {
+			j, _ := k.Snapshot()
+			for _, e := range j.Config.Egress {
+				if e.Name == name {
+					if state, ok := j.Health[name]; ok && state.Error == "" {
+						return resolver.Route{Device: e.Interface, Source: state.Source, Mark: j.Config.Server.Mark(e)}, nil
+					}
+				}
+			}
+			return resolver.Route{}, errors.New("unavailable DNS route")
+		})
+		defer h.Close()
+		probeCtx, stopProbes := context.WithCancel(ctx)
+		defer stopProbes()
+		go h.Monitor(probeCtx)
+		defer secure.serve(h, failed)()
 		for _, srv := range []*dns.Server{{PacketConn: udp, UDPSize: 4096}, {Listener: tcp}} {
 			srv.Handler = h
 			srv.ReadTimeout = 3 * time.Second
@@ -168,7 +208,42 @@ func run(c *config.Config, dir, path string) (result error) {
 			defer srv.Shutdown()
 		}
 	}
-	requests := make(chan chan error)
+	apply := func(next *config.Config) error {
+		if err := dataplane.CheckUpstreams(next); err != nil {
+			return err
+		}
+		if h != nil {
+			return h.Reload(next)
+		}
+		return manager.Reload(next)
+	}
+	type job struct {
+		run    func() error
+		result chan error
+	}
+	requests := make(chan job)
+	serialize := func(fn func() error) error {
+		res := make(chan error, 1)
+		select {
+		case requests <- job{fn, res}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return <-res
+	}
+	applyPolicy := func() error {
+		next, err := config.Load(path)
+		if err == nil {
+			err = apply(next)
+		}
+		if err != nil {
+			k.Record(err)
+			slog.Error("reload rejected", "error", err)
+		} else {
+			slog.Info("policy reloaded")
+		}
+		return err
+	}
 	if console != nil {
 		started := time.Now()
 		ui := &web.Console{
@@ -176,9 +251,10 @@ func run(c *config.Config, dir, path string) (result error) {
 			Snapshot: func() web.Snapshot {
 				j, active := k.Snapshot()
 				cfg := j.Config
-				s := web.Snapshot{Now: time.Now(), Started: started, Server: cfg.Server, DNS: cfg.DNS, Gateway: cfg.Gateway, Bindings: j.Bindings, Rules: cfg.Rules, LastError: j.Error, AllowReload: cfg.Web.AllowReload}
+				s := web.Snapshot{Now: time.Now(), Started: started, Server: cfg.Server, DNS: cfg.DNS, Gateway: cfg.Gateway, Bindings: j.Bindings, Rules: cfg.Rules, LastError: j.Error, AllowReload: cfg.Web.AllowReload, AllowEdit: cfg.Web.AllowEdit}
 				if h != nil {
 					s.Stats = h.Stats()
+					s.Resolvers = h.Health()
 				}
 				for _, e := range cfg.Egress {
 					state := j.Health[e.Name]
@@ -188,15 +264,10 @@ func run(c *config.Config, dir, path string) (result error) {
 			},
 		}
 		if c.Web.AllowReload {
-			ui.Reload = func() error {
-				res := make(chan error, 1)
-				select {
-				case requests <- res:
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-				return <-res
-			}
+			ui.Reload = func() error { return serialize(applyPolicy) }
+		}
+		if c.Web.AllowEdit {
+			ui.Editor = &web.Editor{Path: path, Dir: dir, Serialize: serialize, Apply: apply, Check: dataplane.CheckUpstreams}
 		}
 		server := ui.Server(token)
 		defer server.Close()
@@ -206,19 +277,6 @@ func run(c *config.Config, dir, path string) (result error) {
 			}
 		}()
 		slog.Info("local console", "address", c.Web.Listen.String())
-	}
-	applyPolicy := func() error {
-		next, err := config.Load(path)
-		if err == nil {
-			err = manager.Reload(next)
-		}
-		if err != nil {
-			k.Record(err)
-			slog.Error("reload rejected", "error", err)
-		} else {
-			slog.Info("policy reloaded")
-		}
-		return err
 	}
 	links := make(chan nl.LinkUpdate, 32)
 	addresses := make(chan nl.AddrUpdate, 32)
@@ -260,8 +318,8 @@ func run(c *config.Config, dir, path string) (result error) {
 			dirty = true
 		case <-reload:
 			applyPolicy()
-		case res := <-requests:
-			res <- applyPolicy()
+		case req := <-requests:
+			req.result <- req.run()
 		case <-tick.C:
 			if dirty || time.Since(last) >= 5*time.Second {
 				if err := k.Refresh(); err != nil {

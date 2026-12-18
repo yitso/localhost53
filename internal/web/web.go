@@ -1,5 +1,4 @@
-// Package web serves the optional loopback console. It has no filesystem
-// configuration editor, shell access or generic network request endpoint.
+// Package web serves the optional loopback console and policy editor.
 package web
 
 import (
@@ -45,12 +44,15 @@ type Snapshot struct {
 	Rules        []config.Rule
 	LastError    string
 	AllowReload  bool
+	AllowEdit    bool
+	Resolvers    map[string]resolver.Health
 }
 
 type Console struct {
 	Snapshot  func() Snapshot
 	Config    func() *config.Config
 	Reload    func() error
+	Editor    *Editor
 	reloading sync.Mutex
 }
 
@@ -85,7 +87,7 @@ func Listen(addr netip.AddrPort, dir string) (net.Listener, string, error) {
 
 func (c *Console) Server(token string) *http.Server {
 	mux := http.NewServeMux()
-	for path, file := range map[string]string{"/{$}": "index.html", "/app.css": "app.css", "/app.js": "app.js", "/logo.svg": "logo.svg"} {
+	for path, file := range map[string]string{"/{$}": "index.html", "/app.css": "app.css", "/app.js": "app.js", "/editor.js": "editor.js", "/editor.css": "editor.css", "/logo.svg": "logo.svg"} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFileFS(w, r, assets, "assets/"+file)
 		})
@@ -94,6 +96,9 @@ func (c *Console) Server(token string) *http.Server {
 		respond(w, c.Snapshot())
 	})
 	mux.HandleFunc("POST /api/trace", c.trace)
+	if c.Editor != nil {
+		c.editorRoutes(mux)
+	}
 	if c.Reload != nil {
 		mux.HandleFunc("POST /api/reload", func(w http.ResponseWriter, r *http.Request) {
 			if !c.reloading.TryLock() {
@@ -155,8 +160,11 @@ func (c *Console) trace(w http.ResponseWriter, r *http.Request) {
 		names = []string{q.Domain}
 	}
 	name, number := policy.Trace(cfg, q.Client, q.Destination, names, q.Protocol, q.Port)
+	resolver, dnsNumber := policy.DNS(cfg, q.Client, q.Domain)
 	respond(w, struct {
-		Egress string
-		Rule   int
-	}{name, number})
+		Egress   string
+		Rule     int
+		Resolver string
+		DNSRule  int
+	}{name, number, resolver, dnsNumber})
 }

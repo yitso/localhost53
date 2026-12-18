@@ -6,7 +6,9 @@
     <title>localhost53</title>
     <link rel="icon" href="/logo.svg" />
     <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/editor.css" />
     <script defer src="/app.js"></script>
+    <script defer src="/editor.js"></script>
   </head>
   <body>
     <section id="login">
@@ -54,6 +56,19 @@
         <footer><span id="updated"></span><span>localhost53 · IPv4</span></footer>
       </main>
     </div>
+    <dialog id="editor" aria-label="配置编辑器">
+      <div class="row editor-head">
+        <h2>编辑配置</h2>
+        <button id="leave" class="close-edit" aria-label="关闭编辑器">×</button>
+      </div>
+      <div id="edit-tabs"></div>
+      <div id="fields"></div>
+      <div id="edit-error" role="alert" hidden></div>
+      <div class="row editor-foot">
+        <span id="edit-state"></span>
+        <div class="actions" id="edit-actions"></div>
+      </div>
+    </dialog>
     <dialog id="trace">
       <form id="evaluate">
         <div class="row">

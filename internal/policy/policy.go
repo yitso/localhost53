@@ -91,3 +91,15 @@ func Trace(c *config.Config, src, dst netip.Addr, names []string, proto uint8, p
 	}
 	return c.Gateway.Default, 0
 }
+
+// DNS selects before resolution. One client question, including its alias
+// and address-hint follow-ups, stays on the same resolver policy.
+func DNS(c *config.Config, client netip.Addr, name string) (string, int) {
+	for i, r := range c.DNS.DNSRules {
+		m := r.Match
+		if (len(m.Source) == 0 || contains(m.Source, client)) && MatchName(config.Match{Domain: m.Domain, Suffix: m.Suffix}, []string{name}) {
+			return r.Resolver, i + 1
+		}
+	}
+	return c.DNS.DefaultResolver, 0
+}

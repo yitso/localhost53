@@ -4,6 +4,7 @@ package resolver
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -25,17 +26,26 @@ type entry struct {
 }
 
 type Handler struct {
-	manager *fakeip.Manager
-	cfg     *config.Config
-	slots   chan struct{}
-	mu      sync.Mutex
-	cache   map[string]entry
-	stats   counters
+	manager     *fakeip.Manager
+	cfg         *config.Config
+	slots       chan struct{}
+	mu          sync.Mutex
+	cache       map[string]entry
+	stats       counters
+	generation  sync.RWMutex
+	plan        *config.Config
+	path        func(string) (Route, error)
+	roots       *x509.CertPool
+	discover    func(context.Context, string) []netip.AddrPort
+	discoveryMu sync.Mutex
+	links       map[string]discovery
+	transports  map[endpoint]*transport
+	health      map[string]Health
 }
 
 func New(m *fakeip.Manager) *Handler {
 	c, _ := m.Snapshot()
-	return &Handler{manager: m, cfg: c, slots: make(chan struct{}, c.DNS.Concurrency), cache: make(map[string]entry)}
+	return &Handler{manager: m, cfg: c, plan: c, discover: discover, links: map[string]discovery{}, transports: map[endpoint]*transport{}, health: map[string]Health{}, slots: make(chan struct{}, c.DNS.Concurrency), cache: make(map[string]entry)}
 }
 
 func fail(w dns.ResponseWriter, q *dns.Msg, code int) {
@@ -114,7 +124,7 @@ func age(e entry, now time.Time) *dns.Msg {
 	return r
 }
 
-func (h *Handler) lookup(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
+func (s session) lookup(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	req := new(dns.Msg).SetQuestion(q.Question[0].Name, q.Question[0].Qtype)
 	req.RecursionDesired = q.RecursionDesired
 	req.CheckingDisabled = q.CheckingDisabled
@@ -127,55 +137,48 @@ func (h *Handler) lookup(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	if err != nil {
 		return nil, err
 	}
-	key := string(wire)
 	req.Id = dns.Id()
+	return s.query(ctx, req, string(wire), false)
+}
+func (h *Handler) cached(key string) *dns.Msg {
 	h.mu.Lock()
 	hit := h.cache[key]
 	h.mu.Unlock()
 	if r := age(hit, time.Now()); r != nil {
 		h.count(cacheHit)
-		return r, nil
+		return r
 	}
 	h.count(cacheMiss)
-	for _, up := range h.cfg.DNS.Upstream {
-		client := dns.Client{Net: "udp", Timeout: 1500 * time.Millisecond, UDPSize: 4096}
-		r, _, err := client.ExchangeContext(ctx, req, up.String())
-		if err == nil && r.Truncated {
-			client.Net = "tcp"
-			r, _, err = client.ExchangeContext(ctx, req, up.String())
-		}
-		if err != nil || !r.Response || r.Truncated || r.Opcode != dns.OpcodeQuery || len(r.Question) != 1 || r.Question[0].Qtype != req.Question[0].Qtype || r.Question[0].Qclass != dns.ClassINET || !strings.EqualFold(r.Question[0].Name, req.Question[0].Name) {
-			continue
-		}
-		if opt := r.IsEdns0(); opt != nil {
-			opt.Option = nil
-			opt.SetUDPSize(1232)
-		}
-		ttl := uint32(3600)
-		for _, section := range [][]dns.RR{r.Answer, r.Ns, r.Extra} {
-			for _, rr := range section {
-				if a, ok := rr.(*dns.A); ok && h.cfg.DNS.VIP.Contains(ip(a)) {
-					return nil, errors.New("upstream returned virtual address")
-				}
-				if rr.Header().Rrtype != dns.TypeOPT {
-					ttl = min(ttl, rr.Header().Ttl)
-				}
-			}
-		}
-		if h.cfg.DNS.Cache > 0 && ttl > 0 && r.Rcode == dns.RcodeSuccess && len(r.Answer) > 0 && r.Len() <= 8192 {
-			h.mu.Lock()
-			if len(h.cache) >= h.cfg.DNS.Cache {
-				for k := range h.cache {
-					delete(h.cache, k)
-					break
-				}
-			}
-			h.cache[key] = entry{time.Now(), r.Copy(), ttl}
-			h.mu.Unlock()
-		}
-		return r, nil
+	return nil
+}
+func (h *Handler) remember(r *dns.Msg, key string) (*dns.Msg, error) {
+	if opt := r.IsEdns0(); opt != nil {
+		opt.Option = nil
+		opt.SetUDPSize(1232)
 	}
-	return nil, errors.New("upstream lookup failed")
+	ttl := uint32(3600)
+	for _, section := range [][]dns.RR{r.Answer, r.Ns, r.Extra} {
+		for _, rr := range section {
+			if a, ok := rr.(*dns.A); ok && h.cfg.DNS.VIP.Contains(ip(a)) {
+				return nil, errors.New("upstream returned virtual address")
+			}
+			if rr.Header().Rrtype != dns.TypeOPT {
+				ttl = min(ttl, rr.Header().Ttl)
+			}
+		}
+	}
+	if h.cfg.DNS.Cache > 0 && ttl > 0 && r.Rcode == dns.RcodeSuccess && len(r.Answer) > 0 && r.Len() <= 8192 {
+		h.mu.Lock()
+		if len(h.cache) >= h.cfg.DNS.Cache {
+			for k := range h.cache {
+				delete(h.cache, k)
+				break
+			}
+		}
+		h.cache[key] = entry{time.Now(), r.Copy(), ttl}
+		h.mu.Unlock()
+	}
+	return r, nil
 }
 
 func ip(a *dns.A) netip.Addr { v, _ := netip.AddrFromSlice(a.A); return v.Unmap() }
@@ -215,7 +218,7 @@ func synthetic(r *dns.Msg, answers []dns.RR) {
 
 // Some upstreams stop at a CNAME. Resolve the rest with the same deadline
 // and DNS flags so the policy still sees the original name and final IP.
-func (h *Handler) lookupChain(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
+func (h session) lookupChain(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	r, err := h.lookup(ctx, q)
 	if err != nil || q.Question[0].Qtype != dns.TypeA || !q.RecursionDesired {
 		return r, err
@@ -253,7 +256,11 @@ func (h *Handler) lookupChain(ctx context.Context, q *dns.Msg) (*dns.Msg, error)
 }
 
 func (h *Handler) resolve(ctx context.Context, q *dns.Msg, src netip.Addr) (*dns.Msg, error) {
-	r, err := h.lookupChain(ctx, q)
+	h.generation.RLock()
+	defer h.generation.RUnlock()
+	name, _ := policy.DNS(h.plan, src, q.Question[0].Name)
+	s := session{h, name}
+	r, err := s.lookupChain(ctx, q)
 	if err != nil || r.Rcode != dns.RcodeSuccess {
 		return r, err
 	}
@@ -262,7 +269,7 @@ func (h *Handler) resolve(ctx context.Context, q *dns.Msg, src netip.Addr) (*dns
 	if c.DNS.VIP.Enabled && (typ == dns.TypeAAAA || typ == dns.TypeHTTPS || typ == dns.TypeSVCB || typ == dns.TypeANY) {
 		a := q.Copy()
 		a.Question[0].Qtype = dns.TypeA
-		ar, err := h.lookupChain(ctx, a)
+		ar, err := s.lookupChain(ctx, a)
 		if err != nil || ar.Rcode != dns.RcodeSuccess && ar.Rcode != dns.RcodeNameError {
 			return nil, errors.New("could not classify address hints")
 		}

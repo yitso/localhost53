@@ -72,16 +72,23 @@ func (m *Manager) Snapshot() (*config.Config, State) {
 func (m *Manager) Reload(c *config.Config) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	old, newConfig := *m.c, *c
-	old.Rules, old.Geo, old.GeoFile, old.Gateway.Default = nil, nil, "", ""
-	newConfig.Rules, newConfig.Geo, newConfig.GeoFile, newConfig.Gateway.Default = nil, nil, "", ""
-	if !reflect.DeepEqual(old, newConfig) {
-		return errors.New("only rules, GeoIP and default egress are reloadable")
+	if err := Reloadable(m.c, c); err != nil {
+		return err
 	}
 	if err := m.backend.Publish(c, m.state); err != nil {
 		return err
 	}
 	m.c = c
+	return nil
+}
+func Reloadable(prev, c *config.Config) error {
+	old, newConfig := *prev, *c
+	old.DNS.DNSPolicy, newConfig.DNS.DNSPolicy = config.DNSPolicy{}, config.DNSPolicy{}
+	old.Rules, old.Geo, old.GeoFile, old.Gateway.Default = nil, nil, "", ""
+	newConfig.Rules, newConfig.Geo, newConfig.GeoFile, newConfig.Gateway.Default = nil, nil, "", ""
+	if !reflect.DeepEqual(old, newConfig) {
+		return errors.New("only DNS policy, traffic rules, GeoIP and default egress are reloadable")
+	}
 	return nil
 }
 
