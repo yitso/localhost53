@@ -1,0 +1,219 @@
+// Command localhost53 controls one gateway in the current network namespace.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/miekg/dns"
+	nl "github.com/vishvananda/netlink"
+	"github.com/yitso/localhost53/internal/config"
+	"github.com/yitso/localhost53/internal/dataplane"
+	"github.com/yitso/localhost53/internal/fakeip"
+	"github.com/yitso/localhost53/internal/resolver"
+	"golang.org/x/net/netutil"
+	"golang.org/x/sys/unix"
+)
+
+func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	if err := execute(os.Args[1:]); err != nil {
+		slog.Error("localhost53", "error", err)
+		os.Exit(1)
+	}
+}
+func execute(args []string) error {
+	usage := errors.New("usage: localhost53 validate|plan|run --config FILE [--state-dir PATH] or localhost53 status|cleanup [--state-dir PATH]")
+	if len(args) == 0 {
+		return usage
+	}
+	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	path := f.String("config", "", "YAML configuration")
+	dir := f.String("state-dir", "/var/lib/localhost53", "persistent private state directory")
+	if err := f.Parse(args[1:]); err != nil {
+		return err
+	}
+	if f.NArg() != 0 {
+		return usage
+	}
+	switch args[0] {
+	case "status":
+		j, err := dataplane.Read(*dir)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(j)
+	case "cleanup":
+		k, err := dataplane.Open(*dir)
+		if err != nil {
+			return err
+		}
+		defer k.Close()
+		return k.Cleanup()
+	case "validate", "plan", "run":
+	default:
+		return usage
+	}
+	if *path == "" {
+		return usage
+	}
+	c, err := config.Load(*path)
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "validate":
+		fmt.Println("configuration valid")
+		return nil
+	case "plan":
+		fmt.Printf("nft table ip localhost53: classify, translate, guard, source, local on %s, mask %#x\n", c.Server.LAN, c.Server.Mask())
+		if c.DNS.Enabled {
+			fmt.Printf("UDP/TCP %s:53\n", c.Server.Address.Addr())
+		}
+		p := c.DNS.VIP
+		if p.Enabled {
+			fmt.Printf("ARP probe, then /32 aliases %s..%s\n", p.Start, p.End)
+		}
+		for _, e := range c.Egress {
+			fmt.Printf("%s: interface %s rule %d mark %#x table %d default (gateway=%v direct=%t) + unreachable\n", e.Name, e.Interface, c.Server.Priority+e.ID, c.Server.Mark(e), e.Table, e.Gateway, e.Direct)
+		}
+		fmt.Printf("%d ordered rules, gateway=%t, default=%s, journal %s/state.json, no sysctl writes\n", len(c.Rules), c.Gateway.Enabled, c.Gateway.Default, *dir)
+		return nil
+	}
+	return run(c, *dir, *path)
+}
+
+func listeners(c *config.Config) (net.PacketConn, net.Listener, error) {
+	lc := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
+		var err error
+		if e := raw.Control(func(fd uintptr) { err = unix.BindToDevice(int(fd), c.Server.LAN) }); e != nil {
+			return e
+		}
+		return err
+	}}
+	addr := c.Server.Address.Addr().String() + ":53"
+	udp, err := lc.ListenPacket(context.Background(), "udp4", addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	tcp, err := lc.Listen(context.Background(), "tcp4", addr)
+	if err != nil {
+		udp.Close()
+		return nil, nil, err
+	}
+	return udp, netutil.LimitListener(tcp, c.DNS.Concurrency), nil
+}
+func run(c *config.Config, dir, path string) (result error) {
+	k, err := dataplane.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	var udp net.PacketConn
+	var tcp net.Listener
+	if c.DNS.Enabled {
+		udp, tcp, err = listeners(c)
+		if err != nil {
+			return err
+		}
+		defer udp.Close()
+		defer tcp.Close()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	reload := make(chan os.Signal, 1)
+	signal.Notify(reload, syscall.SIGHUP)
+	defer signal.Stop(reload)
+	state, err := k.Start(c)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, k.Cleanup()) }()
+	manager := fakeip.New(c, state, k)
+	failed := make(chan error, 2)
+	if c.DNS.Enabled {
+		h := resolver.New(manager)
+		for _, srv := range []*dns.Server{{PacketConn: udp, UDPSize: 4096}, {Listener: tcp}} {
+			srv.Handler = h
+			srv.ReadTimeout = 3 * time.Second
+			srv.WriteTimeout = 3 * time.Second
+			go func() { failed <- srv.ActivateAndServe() }()
+			defer srv.Shutdown()
+		}
+	}
+	links := make(chan nl.LinkUpdate, 32)
+	addresses := make(chan nl.AddrUpdate, 32)
+	routes := make(chan nl.RouteUpdate, 128)
+	if err = nl.LinkSubscribe(links, ctx.Done()); err != nil {
+		return err
+	}
+	if err = nl.AddrSubscribe(addresses, ctx.Done()); err != nil {
+		return err
+	}
+	if err = nl.RouteSubscribe(routes, ctx.Done()); err != nil {
+		return err
+	}
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var dirty bool
+	last := time.Now()
+	slog.Info("ready", "lan", c.Server.LAN, "dns", c.DNS.Enabled, "gateway", c.Gateway.Enabled)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-failed:
+			return err
+		case _, ok := <-links:
+			if !ok {
+				links = nil
+			}
+			dirty = true
+		case _, ok := <-addresses:
+			if !ok {
+				addresses = nil
+			}
+			dirty = true
+		case _, ok := <-routes:
+			if !ok {
+				routes = nil
+			}
+			dirty = true
+		case <-reload:
+			next, err := config.Load(path)
+			if err == nil {
+				err = manager.Reload(next)
+			}
+			if err != nil {
+				k.Record(err)
+				slog.Error("reload rejected", "error", err)
+			} else {
+				slog.Info("policy reloaded")
+			}
+		case <-tick.C:
+			if dirty || time.Since(last) >= 5*time.Second {
+				if err := k.Refresh(); err != nil {
+					k.Record(err)
+					slog.Error("reconcile", "error", err)
+				}
+				last = time.Now()
+				dirty = false
+			}
+			if err := manager.Sweep(); err != nil {
+				k.Record(err)
+				slog.Error("expiry", "error", err)
+			}
+		}
+	}
+}

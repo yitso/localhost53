@@ -1,0 +1,273 @@
+// Package resolver caches only upstream messages. Every synthesized answer
+// must be admitted again, even on a cache hit.
+package resolver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/miekg/dns"
+	"github.com/yitso/localhost53/internal/config"
+	"github.com/yitso/localhost53/internal/fakeip"
+	"github.com/yitso/localhost53/internal/policy"
+)
+
+type entry struct {
+	at  time.Time
+	msg *dns.Msg
+	ttl uint32
+}
+type Handler struct {
+	manager *fakeip.Manager
+	cfg     *config.Config
+	slots   chan struct{}
+	mu      sync.Mutex
+	cache   map[string]entry
+}
+
+func New(m *fakeip.Manager) *Handler {
+	c, _ := m.Snapshot()
+	return &Handler{manager: m, cfg: c, slots: make(chan struct{}, c.DNS.Concurrency), cache: make(map[string]entry)}
+}
+func fail(w dns.ResponseWriter, q *dns.Msg, code int) {
+	r := new(dns.Msg).SetRcode(q, code)
+	r.RecursionAvailable = true
+	_ = w.WriteMsg(r)
+}
+func (h *Handler) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
+	host, _, err := net.SplitHostPort(w.RemoteAddr().String())
+	src, e := netip.ParseAddr(host)
+	if err != nil || e != nil || !h.cfg.Server.Allowed(src.Unmap()) {
+		fail(w, q, dns.RcodeRefused)
+		return
+	}
+	if q.Response || q.Opcode != dns.OpcodeQuery || len(q.Question) != 1 || q.Question[0].Qclass != dns.ClassINET || len(q.Answer)+len(q.Ns) > 0 || q.IsTsig() != nil {
+		fail(w, q, dns.RcodeFormatError)
+		return
+	}
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	default:
+		fail(w, q, dns.RcodeServerFailure)
+		return
+	}
+	size := dns.MinMsgSize
+	if o := q.IsEdns0(); o != nil {
+		if o.Version() != 0 {
+			r := new(dns.Msg).SetRcode(q, dns.RcodeBadVers)
+			r.SetEdns0(1232, false)
+			_ = w.WriteMsg(r)
+			return
+		}
+		size = max(size, min(1232, int(o.UDPSize())))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r, err := h.resolve(ctx, q, src.Unmap())
+	if err != nil {
+		fail(w, q, dns.RcodeServerFailure)
+		return
+	}
+	r.Id = q.Id
+	r.Question = q.Question
+	r.Compress = true
+	if strings.HasPrefix(w.RemoteAddr().Network(), "udp") {
+		r.Truncate(size)
+	}
+	_ = w.WriteMsg(r)
+}
+func age(e entry, now time.Time) *dns.Msg {
+	elapsed := uint32(now.Sub(e.at) / time.Second)
+	if elapsed >= e.ttl {
+		return nil
+	}
+	r := e.msg.Copy()
+	for _, section := range [][]dns.RR{r.Answer, r.Ns, r.Extra} {
+		for _, rr := range section {
+			if rr.Header().Rrtype != dns.TypeOPT {
+				rr.Header().Ttl -= elapsed
+			}
+		}
+	}
+	return r
+}
+func (h *Handler) lookup(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
+	req := new(dns.Msg).SetQuestion(q.Question[0].Name, q.Question[0].Qtype)
+	req.RecursionDesired = q.RecursionDesired
+	req.CheckingDisabled = q.CheckingDisabled
+	req.AuthenticatedData = q.AuthenticatedData
+	if opt := q.IsEdns0(); opt != nil {
+		req.SetEdns0(1232, opt.Do())
+	}
+	req.Id = 0
+	wire, err := req.Pack()
+	if err != nil {
+		return nil, err
+	}
+	key := string(wire)
+	req.Id = dns.Id()
+	h.mu.Lock()
+	hit := h.cache[key]
+	h.mu.Unlock()
+	if r := age(hit, time.Now()); r != nil {
+		return r, nil
+	}
+	for _, up := range h.cfg.DNS.Upstream {
+		client := dns.Client{Net: "udp", Timeout: 1500 * time.Millisecond, UDPSize: 4096}
+		r, _, err := client.ExchangeContext(ctx, req, up.String())
+		if err == nil && r.Truncated {
+			client.Net = "tcp"
+			r, _, err = client.ExchangeContext(ctx, req, up.String())
+		}
+		if err != nil || !r.Response || r.Truncated || r.Opcode != dns.OpcodeQuery || len(r.Question) != 1 || r.Question[0].Qtype != req.Question[0].Qtype || r.Question[0].Qclass != dns.ClassINET || !strings.EqualFold(r.Question[0].Name, req.Question[0].Name) {
+			continue
+		}
+		if opt := r.IsEdns0(); opt != nil {
+			opt.Option = nil
+			opt.SetUDPSize(1232)
+		}
+		ttl := uint32(3600)
+		for _, section := range [][]dns.RR{r.Answer, r.Ns, r.Extra} {
+			for _, rr := range section {
+				if a, ok := rr.(*dns.A); ok && h.cfg.DNS.VIP.Contains(ip(a)) {
+					return nil, errors.New("upstream returned virtual address")
+				}
+				if rr.Header().Rrtype != dns.TypeOPT {
+					ttl = min(ttl, rr.Header().Ttl)
+				}
+			}
+		}
+		if h.cfg.DNS.Cache > 0 && ttl > 0 && r.Rcode == dns.RcodeSuccess && len(r.Answer) > 0 && r.Len() <= 8192 {
+			h.mu.Lock()
+			if len(h.cache) >= h.cfg.DNS.Cache {
+				for k := range h.cache {
+					delete(h.cache, k)
+					break
+				}
+			}
+			h.cache[key] = entry{time.Now(), r.Copy(), ttl}
+			h.mu.Unlock()
+		}
+		return r, nil
+	}
+	return nil, errors.New("upstream lookup failed")
+}
+func ip(a *dns.A) netip.Addr { v, _ := netip.AddrFromSlice(a.A); return v.Unmap() }
+
+func chain(r *dns.Msg) ([]string, error) {
+	names := []string{config.Domain(r.Question[0].Name)}
+	aliases := map[string]string{}
+	for _, rr := range r.Answer {
+		if x, ok := rr.(*dns.CNAME); ok {
+			aliases[config.Domain(x.Hdr.Name)] = config.Domain(x.Target)
+		}
+	}
+	for {
+		next, ok := aliases[names[len(names)-1]]
+		if !ok {
+			return names, nil
+		}
+		if len(names) >= 16 {
+			return nil, errors.New("CNAME chain too long")
+		}
+		names = append(names, next)
+	}
+}
+func synthetic(r *dns.Msg, answers []dns.RR) {
+	r.Answer = answers
+	r.Ns = nil
+	r.AuthenticatedData = false
+	r.Authoritative = false
+	opt := r.IsEdns0()
+	r.Extra = nil
+	if opt != nil {
+		opt.SetDo(false)
+		r.Extra = []dns.RR{opt}
+	}
+}
+func (h *Handler) resolve(ctx context.Context, q *dns.Msg, src netip.Addr) (*dns.Msg, error) {
+	r, err := h.lookup(ctx, q)
+	if err != nil || r.Rcode != dns.RcodeSuccess {
+		return r, err
+	}
+	c, _ := h.manager.Snapshot()
+	typ := q.Question[0].Qtype
+	if c.DNS.VIP.Enabled && (typ == dns.TypeAAAA || typ == dns.TypeHTTPS || typ == dns.TypeSVCB || typ == dns.TypeANY) {
+		a := q.Copy()
+		a.Question[0].Qtype = dns.TypeA
+		ar, err := h.lookup(ctx, a)
+		if err != nil || ar.Rcode != dns.RcodeSuccess && ar.Rcode != dns.RcodeNameError {
+			return nil, errors.New("could not classify address hints")
+		}
+		names, err := chain(ar)
+		if err != nil {
+			return nil, err
+		}
+		extra, err := chain(r)
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, extra...)
+		selected := false
+		for _, rule := range c.Rules {
+			if rule.Match.HasDomain() && policy.Matches(c, rule.Match, src, netip.Addr{}, names) {
+				selected = true
+			}
+		}
+		for _, rr := range ar.Answer {
+			if x, ok := rr.(*dns.A); ok && len(policy.Resolve(c, src, ip(x), names)) > 0 {
+				selected = true
+			}
+		}
+		if selected {
+			synthetic(r, nil)
+		}
+		return r, nil
+	}
+	if typ != dns.TypeA {
+		return r, nil
+	}
+	names, err := chain(r)
+	if err != nil {
+		return nil, err
+	}
+	var asks []fakeip.Answer
+	var records []*dns.A
+	var keep []dns.RR
+	for _, rr := range r.Answer {
+		switch x := rr.(type) {
+		case *dns.CNAME:
+			keep = append(keep, x)
+		case *dns.A:
+			if config.Domain(x.Hdr.Name) != names[len(names)-1] || len(asks) >= 64 {
+				return nil, fmt.Errorf("unexpected A record")
+			}
+			asks = append(asks, fakeip.Answer{Real: ip(x), Names: names, TTL: x.Hdr.Ttl})
+			records = append(records, x)
+			keep = append(keep, x)
+		}
+	}
+	results, err := h.manager.Answers(src, asks)
+	if err != nil {
+		return nil, err
+	}
+	changed := false
+	for i, v := range results {
+		if v.Address != asks[i].Real {
+			records[i].A = net.IP(v.Address.AsSlice())
+			records[i].Hdr.Ttl = v.TTL
+			changed = true
+		}
+	}
+	if changed {
+		synthetic(r, keep)
+	}
+	return r, nil
+}
