@@ -16,6 +16,7 @@ import (
 type Lease struct {
 	VIP, Real netip.Addr
 	Domain    string
+	Clients   []netip.Addr
 	Choices   []policy.Choice
 	Until     time.Time
 	Retired   time.Time
@@ -80,6 +81,12 @@ func (s *State) allocate(p config.Pool, l Lease) (netip.Addr, error) {
 	for i, old := range s.Leases {
 		used[old.VIP] = true
 		if old.Domain == l.Domain && old.Real == l.Real && reflect.DeepEqual(old.Choices, l.Choices) {
+			if !slices.Contains(old.Clients, l.Clients[0]) {
+				if len(old.Clients) >= 256 {
+					return netip.Addr{}, errors.New("too many clients for this virtual IP")
+				}
+				s.Leases[i].Clients = append(slices.Clone(old.Clients), l.Clients[0])
+			}
 			if l.Until.After(old.Until) {
 				s.Leases[i].Until = l.Until
 			}
@@ -98,10 +105,10 @@ func (s *State) allocate(p config.Pool, l Lease) (netip.Addr, error) {
 }
 
 // An IP shared by multiple names has no trustworthy reverse association.
-func (s *State) observe(o Observation) error {
+func (s *State) observe(o Observation, now time.Time) error {
 	for i, old := range s.Seen {
 		if old.Client == o.Client && old.Real == o.Real {
-			if !slices.Equal(old.Names, o.Names) {
+			if !slices.Equal(old.Names, o.Names) && old.Until.After(now) {
 				o.Names = nil
 			}
 			if old.Until.After(o.Until) {
@@ -141,13 +148,13 @@ func (m *Manager) Answers(src netip.Addr, answers []Answer) ([]Result, error) {
 				}
 			}
 			ttl := min(a.TTL, uint32(p.TTL))
-			vip, err := s.allocate(p, Lease{Real: a.Real, Domain: a.Names[0], Choices: choices, Until: now.Add(time.Duration(int(ttl)+p.Grace) * time.Second)})
+			vip, err := s.allocate(p, Lease{Real: a.Real, Clients: []netip.Addr{src}, Domain: a.Names[0], Choices: choices, Until: now.Add(time.Duration(int(ttl)+p.Grace) * time.Second)})
 			if err != nil {
 				return nil, err
 			}
 			out[i] = Result{vip, ttl}
 		} else if c.Gateway.Enabled && !p.Enabled && config.ValidIP(a.Real) {
-			if err := s.observe(Observation{src, a.Real, a.Names, now.Add(time.Duration(min(a.TTL, 3600)) * time.Second)}); err != nil {
+			if err := s.observe(Observation{src, a.Real, a.Names, now.Add(time.Duration(min(a.TTL, 3600)) * time.Second)}, now); err != nil {
 				return nil, err
 			}
 		}

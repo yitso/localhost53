@@ -152,6 +152,9 @@ func (k *Kernel) Start(c *config.Config) (state fakeip.State, result error) {
 	if err := probeARP(lan, missing); err != nil {
 		return fakeip.State{}, err
 	}
+	if !c.Gateway.Enabled || c.DNS.VIP.Enabled || !c.DNS.Enabled {
+		j.Bindings.Seen = nil
+	}
 	j.Config = c
 	j.Installed = true
 	j.Error = ""
@@ -223,7 +226,11 @@ func (k *Kernel) Refresh() error {
 		health[e.Name] = h
 	}
 	live := targets(c, health)
-	if !reflect.DeepEqual(k.targets, live) {
+	table, checkErr := ownedTable(new(nft.Conn), j.Owner)
+	if checkErr != nil {
+		return checkErr
+	}
+	if table == nil || !reflect.DeepEqual(k.targets, live) {
 		if err := rules(c, j.Bindings, j.Owner, live); err != nil {
 			return fmt.Errorf("health transaction: %w", err)
 		}
@@ -251,6 +258,24 @@ func (k *Kernel) Publish(c *config.Config, s fakeip.State) error {
 	j.Config = c
 	j.Bindings = s
 	j.Error = ""
+	if len(s.Leases) > 0 {
+		as, err := nl.AddrList(nil, nl.FAMILY_V4)
+		if err != nil {
+			return err
+		}
+		local := map[netip.Addr]string{}
+		for _, a := range as {
+			local[address(a.IP)] = a.Label
+		}
+		for _, l := range s.Leases {
+			if !l.Retired.IsZero() {
+				continue
+			}
+			if _, ok := local[l.Real]; ok || local[l.VIP] != alias(c.Server, j.Owner) {
+				return fmt.Errorf("unsafe or unbound VIP destination")
+			}
+		}
+	}
 	if err := k.save(j); err != nil {
 		return err
 	}

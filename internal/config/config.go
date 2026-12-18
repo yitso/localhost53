@@ -20,7 +20,7 @@ type Config struct {
 	Egress  []Egress
 	Rules   []Rule
 	GeoFile string                    `yaml:"geo_file"`
-	Geo     map[string][]netip.Prefix `yaml:"-"`
+	Geo     map[string][]netip.Prefix `yaml:"-" json:"-"`
 }
 type Server struct {
 	LAN      string `yaml:"lan_interface"`
@@ -103,7 +103,28 @@ func Load(path string) (*Config, error) {
 	}
 	return Parse(b)
 }
+func checkNode(n *yaml.Node) error {
+	if n.Kind == yaml.AliasNode || n.Tag == "!!merge" || n.Tag == "!!float" || n.Tag == "!!null" {
+		return fmt.Errorf("unsupported YAML value at line %d", n.Line)
+	}
+	for _, child := range n.Content {
+		if err := checkNode(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 func Parse(b []byte) (*Config, error) {
+	if len(b) > 1<<20 {
+		return nil, fmt.Errorf("configuration exceeds 1 MiB")
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return nil, err
+	}
+	if err := checkNode(&doc); err != nil {
+		return nil, err
+	}
 	c := &Config{Server: Server{Shift: 16, Priority: 10530}, DNS: DNS{Concurrency: 64, Cache: 1024, VIP: Pool{TTL: 60, Grace: 300}}}
 	d := yaml.NewDecoder(bytes.NewReader(b))
 	d.KnownFields(true)
@@ -259,6 +280,13 @@ func (c *Config) validate() error {
 		}
 		if m.Protocol != "" && m.Protocol != "tcp" && m.Protocol != "udp" && m.Protocol != "icmp" && (m.Number() == 0 || strconv.Itoa(int(m.Number())) != m.Protocol) {
 			return bad
+		}
+		seen := map[uint16]bool{}
+		for _, port := range m.Ports {
+			if seen[port] {
+				return bad
+			}
+			seen[port] = true
 		}
 		if len(m.Ports) > 0 && (m.Number() != 6 && m.Number() != 17 || slices.Contains(m.Ports, 0)) {
 			return bad

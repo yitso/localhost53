@@ -51,6 +51,10 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
 		fail(w, q, dns.RcodeFormatError)
 		return
 	}
+	if q.Question[0].Qtype == dns.TypeAXFR || q.Question[0].Qtype == dns.TypeIXFR || len(q.Extra) > 1 || len(q.Extra) == 1 && q.IsEdns0() == nil {
+		fail(w, q, dns.RcodeRefused)
+		return
+	}
 	select {
 	case h.slots <- struct{}{}:
 		defer func() { <-h.slots }()
@@ -192,8 +196,47 @@ func synthetic(r *dns.Msg, answers []dns.RR) {
 		r.Extra = []dns.RR{opt}
 	}
 }
-func (h *Handler) resolve(ctx context.Context, q *dns.Msg, src netip.Addr) (*dns.Msg, error) {
+
+// Some upstreams stop at a CNAME. Resolve the rest with the same deadline
+// and DNS flags so the policy still sees the original name and final IP.
+func (h *Handler) lookupChain(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	r, err := h.lookup(ctx, q)
+	if err != nil || q.Question[0].Qtype != dns.TypeA || !q.RecursionDesired {
+		return r, err
+	}
+	current := config.Domain(q.Question[0].Name)
+	for r.Rcode == dns.RcodeSuccess {
+		names, err := chain(r)
+		if err != nil {
+			return nil, err
+		}
+		last := names[len(names)-1]
+		if last == current {
+			break
+		}
+		for _, rr := range r.Answer {
+			if _, ok := rr.(*dns.A); ok {
+				return r, nil
+			}
+		}
+		follow := q.Copy()
+		follow.Question[0].Name = dns.Fqdn(last)
+		tail, err := h.lookup(ctx, follow)
+		if err != nil {
+			return nil, err
+		}
+		r.Answer = append(r.Answer, tail.Answer...)
+		r.Ns = tail.Ns
+		r.Extra = tail.Extra
+		r.Rcode = tail.Rcode
+		r.AuthenticatedData = false
+		r.Authoritative = false
+		current = last
+	}
+	return r, nil
+}
+func (h *Handler) resolve(ctx context.Context, q *dns.Msg, src netip.Addr) (*dns.Msg, error) {
+	r, err := h.lookupChain(ctx, q)
 	if err != nil || r.Rcode != dns.RcodeSuccess {
 		return r, err
 	}
@@ -202,7 +245,7 @@ func (h *Handler) resolve(ctx context.Context, q *dns.Msg, src netip.Addr) (*dns
 	if c.DNS.VIP.Enabled && (typ == dns.TypeAAAA || typ == dns.TypeHTTPS || typ == dns.TypeSVCB || typ == dns.TypeANY) {
 		a := q.Copy()
 		a.Question[0].Qtype = dns.TypeA
-		ar, err := h.lookup(ctx, a)
+		ar, err := h.lookupChain(ctx, a)
 		if err != nil || ar.Rcode != dns.RcodeSuccess && ar.Rcode != dns.RcodeNameError {
 			return nil, errors.New("could not classify address hints")
 		}
@@ -267,6 +310,16 @@ func (h *Handler) resolve(ctx context.Context, q *dns.Msg, src netip.Addr) (*dns
 		}
 	}
 	if changed {
+		// A cached alias must not outlive its selected terminal address.
+		ttl := uint32(c.DNS.VIP.TTL)
+		for _, v := range results {
+			ttl = min(ttl, v.TTL)
+		}
+		for _, rr := range keep {
+			if rr.Header().Rrtype == dns.TypeCNAME {
+				rr.Header().Ttl = min(rr.Header().Ttl, ttl)
+			}
+		}
 		synthetic(r, keep)
 	}
 	return r, nil

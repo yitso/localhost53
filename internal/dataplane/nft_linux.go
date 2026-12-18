@@ -163,12 +163,19 @@ func (b *builder) compile(state fakeip.State, owner string) error {
 		}
 		vip := ops{ip(16), b.set(nft.TypeIPAddr, pool, false)}
 		b.add(in, vip, drop)
+		// A DNAT target must never become access to the gateway itself.
+		b.add(in, lan, orig, clients, ops{ct(expr.CtKeyMARK), bits(s.Mask(), 0), &expr.Cmp{Register: 1, Op: expr.CmpOpNeq, Data: word(0)}}, drop)
 		for _, l := range state.Leases {
 			if !l.Retired.IsZero() {
 				continue
 			}
+			var sources []nft.SetElement
+			for _, a := range l.Clients {
+				sources = append(sources, nft.SetElement{Key: a.AsSlice()})
+			}
+			admitted := ops{ip(12), b.set(nft.TypeIPAddr, sources, false)}
 			for _, ch := range l.Choices {
-				b.add(route, dst(l.VIP), b.transport(ch.Protocol, ch.Ports), b.steer(ch.Egress))
+				b.add(route, dst(l.VIP), admitted, b.transport(ch.Protocol, ch.Ports), b.steer(ch.Egress))
 			}
 			b.add(dn, lan, clients, dst(l.VIP), ops{ct(expr.CtKeyMARK), bits(s.Mask(), 0), &expr.Cmp{Register: 1, Op: expr.CmpOpNeq, Data: word(0)}}, nat(expr.NATTypeDestNAT, l.Real))
 		}

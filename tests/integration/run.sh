@@ -77,7 +77,7 @@ start() {
   pid=$!
   for i in {1..80}; do
     kill -0 "$pid" || return 1
-    if ns client dig +short +tries=1 +time=1 @192.168.50.2 plain.test | grep -q '^198.51.100.10$'; then return; fi
+    if ns client dig +short +tries=1 +time=1 @192.168.50.2 "${1:-plain.test}" | grep -q '^198.51.100.10$'; then return; fi
     sleep .15
   done
   return 1
@@ -158,4 +158,53 @@ ns gw ip rule show | grep 11234
 ns gw ip addr show eth0 | grep 192.168.50.220
 if ns gw ip addr show eth0 | grep -q "$vip"; then exit 1; fi
 if ns gw nft list table ip localhost53; then exit 1; fi
+# A distinct gateway-only configuration exercises per-client DNS associations,
+# ordered source/port/GeoIP matches, a pinned TCP probe and explicit failover.
+ns gw ip link set eth1 up
+echo '198.51.100.0/24 ZZ' > "$dir/geo"
+cat > "$dir/cfg" <<YAML
+server:
+  lan_interface: eth0
+  address: 192.168.50.2/24
+  allowed_clients: [192.168.50.100/32]
+dns:
+  enabled: true
+  upstream: ["192.168.50.1:5353"]
+gateway: {enabled: true, default_egress: alt}
+egress:
+  - {name: home, interface: eth0, gateway: 192.168.50.1, id: 1, table: 10531}
+  - name: alt
+    interface: eth1
+    gateway: 172.20.0.1
+    source: 172.20.0.2
+    probe: 198.51.100.10:8000
+    fallback: home
+    id: 2
+    table: 10532
+geo_file: $dir/geo
+rules:
+  - match: {domain: [selected.test], protocol: tcp, ports: [8000]}
+    egress: alt
+  - match: {source: [192.168.50.100/32], geoip: [ZZ]}
+    egress: home
+YAML
+# Separate private journal for a new installation after cleanup.
+mv "$dir/state" "$dir/previous"
+start selected.test
+test "$(http client "$real")" = 172.20.0.2
+ns gw ip link set eth1 down
+sleep 2
+test "$(http client "$real")" = 192.168.50.2
+ns gw ip link set eth1 up
+sleep 2
+test "$(http client "$real")" = 172.20.0.2
+# A shared real address is ambiguous, so the GeoIP rule now wins.
+test "$(ns client dig +short @192.168.50.2 plain.test)" = "$real"
+test "$(http client "$real")" = 192.168.50.2
+kill -TERM "$pid"
+wait "$pid"
+if ns gw ip rule | grep -q 'proto 241'; then exit 1; fi
+for id in 10531 10532; do
+  test -z "$(ns gw ip route show table "$id" 2>/dev/null || true)"
+done
 echo "namespace checks passed"
