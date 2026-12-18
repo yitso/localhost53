@@ -17,6 +17,12 @@ addresses, disable the pool and remove its bounds. Set `dns.enabled: false`
 for IP-only routing and remove domain rules. See the [example](configs/example.yaml)
 and the [architecture and policy reference](docs/architecture.md).
 
+Choose DNS servers separately from traffic exits. For instance, use the LAN
+adapter's nameserver by default, DoH for a.example and DoT for b.example.
+The [split DNS example](configs/split-dns.yaml) and [DNS guide](docs/dns.md)
+cover system and interface discovery, UDP, TCP, DoT, DoH, DoQ, explicit DNS
+egress, fallback and optional encrypted LAN listeners.
+
 ## Try it in isolation first
 
 Use Go 1.26 or newer, Linux with nftables, IPv4 NAT, conntrack netlink and
@@ -32,10 +38,27 @@ go test -race ./...
 ```
 
 The [integration test](tests/integration/run.sh) needs a disposable Linux
-machine with root, iproute2, nftables, dig, curl, sysctl, Bash and Python 3.
+machine with root, iproute2, nftables, dig, HTTP/2-enabled curl, sysctl, OpenSSL, Bash and
+Python 3. Install dbus-daemon for the private-bus discovery test in go test.
 Run `sudo bash tests/integration/run.sh` from the repository root after building.
 It uses new network namespaces, veth pairs and offline endpoints. It never
 changes the host's interfaces, routes or forwarding sysctls.
+
+## Choosing a deployment
+
+On a Mac mini, run the Linux arm64 binary in a dedicated Linux VM with a
+bridged LAN adapter. Verify client ARP reachability before deploying. The
+forwarding code requires Linux. A standard [Docker bridge](https://docs.docker.com/engine/network/drivers/bridge/)
+puts containers on a separate network. Publishing port 53 alone leaves
+clients unable to reach the virtual addresses. Avoid privileged containers
+sharing host networking. A dedicated VM keeps routing changes inside the guest.
+
+An external VPN or Shadowsocks client can supply a usable exit if Linux sees
+a routed interface or a reachable next hop that accepts forwarded IPv4 traffic.
+A SOCKS or HTTP proxy port alone cannot serve as an exit. A Mac host tunnel
+is not automatically available in a bridged VM. Configure the tunnel externally
+in Linux or provide a separately managed gateway. Check UDP support, policy
+marks, return routes and the provider's forwarding policy.
 
 ## Deploy
 
@@ -55,7 +78,11 @@ changes the host's interfaces, routes or forwarding sysctls.
    `net.ipv4.conf.{all,LAN}.send_redirects=0` (both entries).
    Use loose reverse-path filtering (2) on each exit if routing is asymmetric.
    Strict effective rp_filter makes an exit unavailable. The daemon writes no
-   sysctls. Keep a baseline firewall blocking unsolicited WAN forwarding and
+   sysctls. After DNAT the kernel forwards packets between the client and
+   the real destination. Redirects could teach clients to skip this hop.
+   Changing ip_forward can reset IPv4 parameters, so set it first and review
+   the [kernel settings](https://docs.kernel.org/networking/ip-sysctl.html)
+   before enabling service. Keep a baseline firewall blocking unsolicited WAN forwarding and
    unauthorized LAN transit even while the service is stopped. Permit the
    intended forwarded traffic and established replies, plus TCP/UDP 53 from
    approved clients. Keep the LAN trusted. Source CIDRs do not authenticate devices.
@@ -92,6 +119,7 @@ section to your YAML and restart the daemon to enable it.
 web:
   listen: 127.0.0.1:8053
   allow_reload: false
+  allow_edit: false
 ```
 
 Open [the local console](http://127.0.0.1:8053/) on the Linux host. Read
@@ -115,6 +143,14 @@ against the loaded rules. It performs no network I/O and does not predict
 existing conntrack or lease decisions. Configuration stays in YAML.
 Set `allow_reload: true` explicitly to enable the confirmation button on
 the policy page. Reload uses the same validation and limits as SIGHUP.
+
+Set `allow_edit: true` separately to enable the [visual editor](docs/dns-editor.png)
+and its configuration API. This grants the token holder administrator access
+to DNS and traffic policy. Keep the token private. The editor validates a
+draft and previews YAML before applying changes. Online saves reformat YAML,
+remove comments and keep the last original in `web.previous.yaml` under the
+state directory. Changes needing a restart are download-only. See the
+[save and recovery details](docs/architecture.md#local-console).
 
 ## Limits
 

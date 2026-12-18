@@ -20,7 +20,7 @@ function dnsPolicies(d) {
       return `<tr><td>${esc(r.Name)}</td><td>${tag(types[r.Type])}</td>
     <td class="wrap">${esc(endpoint)}${h?.Endpoint && h.Endpoint !== endpoint ? '<br>' + esc(h.Endpoint) : ''}</td>
     <td>${esc(r.Egress || r.Interface || '系统路由')}</td><td>${esc(r.Fallback || '—')}</td>
-    <td title="${esc(h?.Error)}">${health} ${h && !h.Error ? esc(h.LatencyMS) + ' ms' : ''}</td></tr>`;
+    <td title="${esc(h?.Error)}">${health} ${h && !h.Error ? esc(h.LatencyMS) + ' ms' : ''}${h ? '<br><small>成功 ' + esc(h.Success) + ' · 失败 ' + esc(h.Failures) + '</small>' : ''}</td></tr>`;
     })
     .join('');
   const rules = (d.DNSRules || [])
@@ -324,8 +324,7 @@ $('fields').oninput = (e) => {
       .split(/[,，\s]+/)
       .filter(Boolean)
       .map((x) => (kind === 'ports' ? Number(x) : x));
-  const old = el.dataset.original ?? getPath(p);
-  if (p.endsWith('.name') && old && !el.dataset.original) el.dataset.original = old;
+  if (p.endsWith('.name')) el.dataset.original ??= getPath(p) || '';
   setPath(p, v);
   if (p.endsWith('.type')) {
     const r = getPath(p.slice(0, -5));
@@ -338,8 +337,16 @@ $('fields').oninput = (e) => {
     if (v !== 'interface') delete r.interface;
     renderFields();
   }
-  if (p.endsWith('.name') && old && v) {
-    el.dataset.original = v;
+  dirty();
+};
+// Update references only when the user finishes typing. Intermediate prefixes
+// can be names of other resolvers and must never take over their references.
+$('fields').onchange = (e) => {
+  const input = e.target;
+  if (!input.dataset.key?.endsWith('.name')) return;
+  const old = input.dataset.original;
+  const v = getPath(input.dataset.key);
+  if (old && v && old !== v) {
     const cfg = draft.Config;
     if (section === 'dns') {
       if (cfg.dns.default_resolver === old) cfg.dns.default_resolver = v;
@@ -352,25 +359,20 @@ $('fields').oninput = (e) => {
         if (r.egress === old) r.egress = v;
     }
   }
+  if (v) input.dataset.original = v;
   dirty();
-};
-$('fields').onchange = (e) => {
-  if (e.target.dataset.key?.endsWith('.name')) {
-    const controls = [...$('fields').querySelectorAll('select')];
-    for (const el of controls) {
-      const p = el.dataset.key;
-      if (p.endsWith('.type')) continue;
-      const opts = names(
-        section === 'dns' ? 'dns.resolvers' : 'egress',
-        el.options[0].textContent,
-        p.endsWith('.fallback') ? getPath(p.slice(0, -9) + '.name') : undefined,
-      );
-      el.replaceChildren(
-        ...Object.entries(opts).map(
-          ([val, text]) => new Option(text, val, false, val === (getPath(p) || '')),
-        ),
-      );
-    }
+  const controls = [...$('fields').querySelectorAll('select')];
+  for (const el of controls) {
+    const p = el.dataset.key;
+    if (p.endsWith('.type') || p.endsWith('.egress')) continue;
+    const opts = names(
+      section === 'dns' ? 'dns.resolvers' : 'egress',
+      el.options[0].textContent,
+      p.endsWith('.fallback') ? getPath(p.slice(0, -9) + '.name') : undefined,
+    );
+    el.replaceChildren(
+      ...Object.entries(opts).map(([val, text]) => new Option(text, val, false, val === (getPath(p) || ''))),
+    );
   }
 };
 dialog.addEventListener('click', async (e) => {

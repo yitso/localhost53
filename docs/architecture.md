@@ -3,10 +3,10 @@
 ## Packet paths
 
 ```text
-                         numerical DNS upstream
+                         selected DNS upstream
                                   ^
                                   |
-client -- UDP/TCP 53 --> resolver + ordered policy --> lease journal
+client -- plain or TLS -> resolver + ordered policy --> lease journal
    |                                                     |
    | ARP for on-link /32                         nftables transaction
    v                                                     |
@@ -34,7 +34,8 @@ allows other base chains to enforce their own policy. Masquerade or explicit
 SNAT forces replies through the Linux host even when both sides use the same
 Ethernet interface. Reverse NAT restores the client-facing tuple. Reply
 packets skip exit selection and use the normal LAN route. Host-originated
-DNS queries use numeric upstreams through the host's own routing policy.
+DNS queries use host routing unless the chosen resolver binds the socket
+to a device or to a specific exit's device, source and packet mark.
 
 ## Configuration reference
 
@@ -65,7 +66,24 @@ locally, rejects foreign Host and Origin values and sends no-store responses.
 The status endpoint projects the current in-memory generation without the
 ownership token or GeoIP database. It includes sensitive live bindings.
 The optional reload action is serialized with the netlink event loop.
-No configuration file upload or editing endpoint is exposed.
+The `allow_reload` and `allow_edit` switches default to false. The former
+permits re-reading the deployment file. The latter allows editing and
+applying policies even if manual reload is disabled.
+
+With editing enabled, use a regular YAML file in a trusted directory
+where the service may create and rename files. The editor loads the disk
+version, checks a SHA-256 revision on preview and save, and rejects stale
+drafts. Keep a single writer. The service stages a private backup at
+`web.previous.yaml`, replaces the configuration by rename and applies
+the update in the main event loop. If applying fails it attempts to restore
+the original unless another writer changed the file. Inspect the backup
+and live file after a crash or rollback error. Saving preserves Unix owner
+and mode, reorders and reformats YAML, and drops comments. Manage custom
+ACLs and security labels externally. Keep backups of your own.
+
+The Web listener and permissions, GeoIP file path and TLS paths stay under
+operator control. Drafts that need a restart can be validated and downloaded.
+They cannot be saved by the daemon. Treat downloaded files as private.
 
 With the console enabled, a 720-slot ring holds five-second counts over
 one hour. The UI aggregates these into 5, 15 or 60 second intervals.
@@ -78,7 +96,9 @@ See [access and SSH instructions](../README.md#optional-web-ui).
 ### DNS
 
 * `enabled` turns on UDP and TCP port 53 bound to the LAN address and device.
-  Set `upstream` to 1–8 numeric IPv4 endpoints with ports. Self addresses
+  Use either `upstream` with 1–8 numeric IPv4 endpoints with ports or
+  named resolvers and a default. See [DNS selection and encryption](dns.md)
+  for ordered DNS rules, discovery and additional listeners. Self addresses
   and pool addresses are rejected. Do not configure upstreams that delegate
   back to localhost53. A request has a five-second upstream budget, with
   TCP retry for truncated UDP replies. EDNS size is bounded at 1232. The
@@ -187,8 +207,10 @@ the allocator checks conntrack original destinations. Busy leases and leases
 whose activity cannot be determined stay reserved. Keep the clock accurate,
 the journal intact and the same namespace and state directory after a crash.
 
-SIGHUP re-reads the original file, including GeoIP data. Only rules, GeoIP
-and the gateway default can change live. Existing leases retain their
+SIGHUP re-reads the original file, including GeoIP data. DNS resolver
+definitions and selection rules, traffic rules, GeoIP and the gateway
+default can change live. Listeners, cache limits and concurrency need a
+restart. Existing leases retain their
 decisions and new answers can allocate different addresses. To change the
 pool, LAN or exits, stop client queries, let leases drain while the service
 is running, then stop gracefully. A crash can leave active kernel rules.
@@ -203,3 +225,7 @@ DNS, policy and connection pinning, then recovery and failure handling.
 The [namespace script](../tests/integration/run.sh) shows the exact topology
 and checks. The local endpoints in both exit namespaces use the same IPv4
 address. Their observed source addresses distinguish the actual paths.
+The DNS fixtures share a destination address but give different answers.
+The suite edits policy over loopback, checks that stale saves fail, tests
+both LAN TLS listeners and disables an exit to verify strict DNS failure
+and explicit fallback.

@@ -63,7 +63,11 @@ func (s *secureDNS) listen(c *config.Config) error {
 			return err
 		}
 		limited := netutil.LimitListener(allowedListener{l, c.Server}, c.DNS.Concurrency)
-		*target = tls.NewListener(limited, &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12})
+		cfg := &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12, NextProtos: []string{"dot"}}
+		if port == x.DoHPort {
+			cfg.NextProtos = []string{"h2", "http/1.1"}
+		}
+		*target = tls.NewListener(limited, cfg)
 	}
 	return nil
 }

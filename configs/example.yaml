@@ -2,6 +2,7 @@
 # web:
 #   listen: 127.0.0.1:8053
 #   allow_reload: false
+#   allow_edit: false
 
 server:
   lan_interface: eth0
