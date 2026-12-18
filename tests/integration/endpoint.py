@@ -33,6 +33,6 @@ for cls, port, handler in [
     (socketserver.ThreadingTCPServer, 8001, TCP),
     (socketserver.UDPServer, 8002, UDP),
 ]:
-    server = cls(("0.0.0.0", port), handler)
+    server = cls(("198.51.100.10", port), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 socketserver.UDPServer(("0.0.0.0", 5353), DNS).serve_forever()

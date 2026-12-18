@@ -20,6 +20,7 @@ finish() {
   done
   rm -rf -- "$dir"
 }
+trap 'echo "failed at line $LINENO" >&2' ERR
 trap 'finish $?' EXIT
 for n in lan gw client other router alt; do
   ip netns add "$prefix-$n"
@@ -87,7 +88,13 @@ sleep .3
 test "$(http other "$real")" = 192.168.50.101
 app validate --config "$dir/cfg"
 app plan --config "$dir/cfg"
+ns other ip addr add 192.168.50.241/32 dev eth0
+if timeout 6 ip netns exec "$prefix-gw" ./localhost53 run --config "$dir/cfg" --state-dir "$dir/state" >"$dir/conflict" 2>&1; then exit 1; fi
+cat "$dir/conflict"
+grep 'ARP conflict' "$dir/conflict"
+ns other ip addr del 192.168.50.241/32 dev eth0
 start
+ns other dig +tries=1 +time=2 @192.168.50.2 plain.test | grep REFUSED
 test "$(http client "$real")" = 192.168.50.100
 vip=$(ns client dig +tcp +short @192.168.50.2 selected.test)
 test "$vip" = 192.168.50.240
@@ -131,8 +138,10 @@ ns client python3 - <<'PY'
 import socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.settimeout(2)
-s.sendto(b"ok", ("198.51.100.10", 8002))
-assert s.recv(256) == b"172.20.0.2"
+for ip in ("198.51.100.10", "192.168.50.240"):
+    s.sendto(b"ok", (ip, 8002))
+    payload, peer = s.recvfrom(256)
+    assert peer == (ip, 8002) and payload == b"172.20.0.2", (peer, payload)
 PY
 ns gw ip link set eth1 down
 sleep 2
