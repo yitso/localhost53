@@ -23,6 +23,7 @@ type entry struct {
 	msg *dns.Msg
 	ttl uint32
 }
+
 type Handler struct {
 	manager *fakeip.Manager
 	cfg     *config.Config
@@ -35,11 +36,13 @@ func New(m *fakeip.Manager) *Handler {
 	c, _ := m.Snapshot()
 	return &Handler{manager: m, cfg: c, slots: make(chan struct{}, c.DNS.Concurrency), cache: make(map[string]entry)}
 }
+
 func fail(w dns.ResponseWriter, q *dns.Msg, code int) {
 	r := new(dns.Msg).SetRcode(q, code)
 	r.RecursionAvailable = true
 	_ = w.WriteMsg(r)
 }
+
 func (h *Handler) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
 	host, _, err := net.SplitHostPort(w.RemoteAddr().String())
 	src, e := netip.ParseAddr(host)
@@ -87,6 +90,7 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
 	}
 	_ = w.WriteMsg(r)
 }
+
 func age(e entry, now time.Time) *dns.Msg {
 	elapsed := uint32(now.Sub(e.at) / time.Second)
 	if elapsed >= e.ttl {
@@ -102,6 +106,7 @@ func age(e entry, now time.Time) *dns.Msg {
 	}
 	return r
 }
+
 func (h *Handler) lookup(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	req := new(dns.Msg).SetQuestion(q.Question[0].Name, q.Question[0].Qtype)
 	req.RecursionDesired = q.RecursionDesired
@@ -163,6 +168,7 @@ func (h *Handler) lookup(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	}
 	return nil, errors.New("upstream lookup failed")
 }
+
 func ip(a *dns.A) netip.Addr { v, _ := netip.AddrFromSlice(a.A); return v.Unmap() }
 
 func chain(r *dns.Msg) ([]string, error) {
@@ -184,6 +190,7 @@ func chain(r *dns.Msg) ([]string, error) {
 		names = append(names, next)
 	}
 }
+
 func synthetic(r *dns.Msg, answers []dns.RR) {
 	r.Answer = answers
 	r.Ns = nil
@@ -235,6 +242,7 @@ func (h *Handler) lookupChain(ctx context.Context, q *dns.Msg) (*dns.Msg, error)
 	}
 	return r, nil
 }
+
 func (h *Handler) resolve(ctx context.Context, q *dns.Msg, src netip.Addr) (*dns.Msg, error) {
 	r, err := h.lookupChain(ctx, q)
 	if err != nil || r.Rcode != dns.RcodeSuccess {

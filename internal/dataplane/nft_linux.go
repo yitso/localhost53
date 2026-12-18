@@ -32,6 +32,7 @@ func eq(v []byte) expr.Any { return &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Dat
 func bits(mask, xor uint32) expr.Any {
 	return &expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: word(mask), Xor: word(xor)}
 }
+
 func ct(k expr.CtKey) expr.Any     { return &expr.Ct{Key: k, Register: 1} }
 func meta(k expr.MetaKey) expr.Any { return &expr.Meta{Key: k, Register: 1} }
 func iface(k expr.MetaKey, name string) ops {
@@ -39,14 +40,17 @@ func iface(k expr.MetaKey, name string) ops {
 	copy(v, name)
 	return ops{meta(k), eq(v)}
 }
+
 func ip(offset uint32) expr.Any {
 	return &expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: 4}
 }
+
 func dst(a netip.Addr) ops              { return ops{ip(16), eq(a.AsSlice())} }
 func verdict(kind expr.VerdictKind) ops { return ops{&expr.Verdict{Kind: kind}} }
 func nat(kind expr.NATType, a netip.Addr) ops {
 	return ops{&expr.Immediate{Register: 1, Data: a.AsSlice()}, &expr.NAT{Type: kind, Family: unix.NFPROTO_IPV4, RegAddrMin: 1}}
 }
+
 func (b *builder) chain(name string, typ nft.ChainType, hook *nft.ChainHook, priority int32) *nft.Chain {
 	ch := &nft.Chain{Name: name, Table: b.table, Type: typ, Hooknum: hook}
 	if hook != nil {
@@ -54,9 +58,11 @@ func (b *builder) chain(name string, typ nft.ChainType, hook *nft.ChainHook, pri
 	}
 	return b.conn.AddChain(ch)
 }
+
 func (b *builder) add(ch *nft.Chain, items ...ops) {
 	b.conn.AddRule(&nft.Rule{Table: b.table, Chain: ch, Exprs: slices.Concat(items...)})
 }
+
 func (b *builder) set(typ nft.SetDatatype, elems []nft.SetElement, interval bool) expr.Any {
 	b.sets++
 	s := &nft.Set{Table: b.table, Name: fmt.Sprintf("match_%d", b.sets), KeyType: typ, Interval: interval}
@@ -90,6 +96,7 @@ func (b *builder) networks(offset uint32, nets []netip.Prefix) ops {
 	}
 	return ops{ip(offset), b.set(nft.TypeIPAddr, elems, true)}
 }
+
 func (b *builder) transport(num uint8, ports []uint16) ops {
 	if num == 0 {
 		return nil
@@ -104,6 +111,7 @@ func (b *builder) transport(num uint8, ports []uint16) ops {
 	}
 	return x
 }
+
 func (b *builder) steer(name string) ops {
 	e, ok := b.targets[name]
 	if !ok {
@@ -114,6 +122,7 @@ func (b *builder) steer(name string) ops {
 		meta(expr.MetaKeyMARK), bits(^s.Mask(), s.Mark(e)), &expr.Meta{Key: expr.MetaKeyMARK, Register: 1, SourceRegister: true},
 		&expr.Verdict{Kind: expr.VerdictAccept}}
 }
+
 func (b *builder) compile(state fakeip.State, owner string) error {
 	c := b.cfg
 	s := c.Server
@@ -206,6 +215,7 @@ func (b *builder) compile(state fakeip.State, owner string) error {
 	b.add(route, b.steer(c.Gateway.Default))
 	return b.err
 }
+
 func ownedTable(conn *nft.Conn, owner string) (*nft.Table, error) {
 	ts, err := conn.ListTablesOfFamily(nft.TableFamilyIPv4)
 	if err != nil {
@@ -221,6 +231,7 @@ func ownedTable(conn *nft.Conn, owner string) (*nft.Table, error) {
 	}
 	return nil, nil
 }
+
 func rules(c *config.Config, state fakeip.State, owner string, targets map[string]config.Egress) error {
 	conn := new(nft.Conn)
 	old, err := ownedTable(conn, owner)

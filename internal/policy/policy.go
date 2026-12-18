@@ -32,6 +32,7 @@ func MatchName(m config.Match, names []string) bool {
 	}
 	return false
 }
+
 func contains(ps []netip.Prefix, a netip.Addr) bool {
 	for _, p := range ps {
 		if p.Contains(a) {
@@ -40,6 +41,7 @@ func contains(ps []netip.Prefix, a netip.Addr) bool {
 	}
 	return false
 }
+
 func Matches(c *config.Config, m config.Match, src, dst netip.Addr, names []string) bool {
 	if !MatchName(m, names) || len(m.Source) > 0 && !contains(m.Source, src) || len(m.CIDR) > 0 && !contains(m.CIDR, dst) {
 		return false
@@ -73,6 +75,7 @@ func Resolve(c *config.Config, src, dst netip.Addr, names []string) []Choice {
 	}
 	return out
 }
+
 func Select(c *config.Config, src, dst netip.Addr, names []string, proto uint8, port uint16) string {
 	for _, r := range c.Rules {
 		m := r.Match

@@ -2,11 +2,12 @@ package fakeip
 
 import (
 	"errors"
-	"github.com/yitso/localhost53/internal/config"
 	"net/netip"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/yitso/localhost53/internal/config"
 )
 
 type mock struct{ active, fail bool }
@@ -17,6 +18,7 @@ func (b *mock) Publish(*config.Config, State) error {
 	}
 	return nil
 }
+
 func (b *mock) Active(netip.Addr) (bool, error) { return b.active, nil }
 func (b *mock) Available(string) bool           { return true }
 func TestAdmission(t *testing.T) {

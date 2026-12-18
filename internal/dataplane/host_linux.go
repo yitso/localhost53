@@ -28,6 +28,7 @@ func sysctl(name string, allowed ...string) error {
 	}
 	return fmt.Errorf("require net.ipv4.%s in %v", strings.ReplaceAll(name, "/", "."), allowed)
 }
+
 func host(c *config.Config, owner string) (nl.Link, []netip.Addr, error) {
 	s, p := c.Server, c.DNS.VIP
 	lan, err := nl.LinkByName(s.LAN)
@@ -44,6 +45,17 @@ func host(c *config.Config, owner string) (nl.Link, []netip.Addr, error) {
 	}
 	if err := sysctl("ip_forward", "1"); err != nil {
 		return nil, nil, err
+	}
+	if p.Enabled {
+		routes, err := nl.RouteList(lan, nl.FAMILY_V4)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range routes {
+			if p.Contains(address(r.Gw)) {
+				return nil, nil, fmt.Errorf("pool contains existing LAN next hop %s", r.Gw)
+			}
+		}
 	}
 	as, err := nl.AddrList(nil, nl.FAMILY_V4)
 	if err != nil {
@@ -84,6 +96,7 @@ func host(c *config.Config, owner string) (nl.Link, []netip.Addr, error) {
 	}
 	return lan, missing, nil
 }
+
 func alias(s config.Server, owner string) string { return s.LAN + ":" + owner[:2] }
 
 // Probe only the explicitly reserved pool, with an unspecified sender IPv4.
@@ -151,6 +164,7 @@ func probeARP(link nl.Link, ips []netip.Addr) error {
 	}
 	return nil
 }
+
 func attach(lan nl.Link, ips []netip.Addr, label string) error {
 	for _, ip := range ips {
 		if err := nl.AddrAdd(lan, &nl.Addr{IPNet: &net.IPNet{IP: ip.AsSlice(), Mask: net.CIDRMask(32, 32)}, Label: label, Flags: unix.IFA_F_NOPREFIXROUTE}); err != nil {

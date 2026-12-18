@@ -4,7 +4,11 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -17,9 +21,9 @@ jobs:
           test -z "$(gofmt -l .)"
           go vet ./...
           go test -race ./...
-          GOARCH=arm64 go build ./...
           go build -o localhost53 ./cmd/localhost53
-      - run: |
+      - name: Isolated IPv4 routing and DNS
+        run: |
           sudo apt-get update -qq
           sudo apt-get install -y nftables dnsutils
           sudo bash tests/integration/run.sh

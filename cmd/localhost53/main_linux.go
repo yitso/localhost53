@@ -31,6 +31,7 @@ func main() {
 		os.Exit(1)
 	}
 }
+
 func execute(args []string) error {
 	usage := errors.New("usage: localhost53 validate|plan|run --config FILE [--state-dir PATH] or localhost53 status|cleanup [--state-dir PATH]")
 	if len(args) == 0 {
@@ -114,6 +115,7 @@ func listeners(c *config.Config) (net.PacketConn, net.Listener, error) {
 	}
 	return udp, netutil.LimitListener(tcp, c.DNS.Concurrency), nil
 }
+
 func run(c *config.Config, dir, path string) (result error) {
 	k, err := dataplane.Open(dir)
 	if err != nil {

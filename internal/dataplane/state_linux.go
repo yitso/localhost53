@@ -81,6 +81,7 @@ func Open(dir string) (*Kernel, error) {
 	}
 	return &Kernel{dir: dir, lock: f, j: j}, nil
 }
+
 func (k *Kernel) Close() { k.lock.Close() }
 func (k *Kernel) save(j Journal) error {
 	j.Updated = time.Now()
@@ -109,15 +110,18 @@ func (k *Kernel) save(j Journal) error {
 	defer d.Close()
 	return d.Sync()
 }
+
 func (k *Kernel) Record(err error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.j.Error = err.Error()
 	_ = k.save(k.j)
 }
+
 func sameResources(a, b *config.Config) bool {
 	return reflect.DeepEqual(a.Server, b.Server) && reflect.DeepEqual(a.Egress, b.Egress) && a.DNS.VIP == b.DNS.VIP
 }
+
 func (k *Kernel) Start(c *config.Config) (state fakeip.State, result error) {
 	j := k.j
 	if j.Config != nil && !sameResources(j.Config, c) {
@@ -179,6 +183,7 @@ func (k *Kernel) Start(c *config.Config) (state fakeip.State, result error) {
 	}
 	return j.Bindings, nil
 }
+
 func targets(c *config.Config, health map[string]Health) map[string]config.Egress {
 	all := map[string]config.Egress{}
 	live := map[string]config.Egress{}
@@ -195,6 +200,7 @@ func targets(c *config.Config, health map[string]Health) map[string]config.Egres
 	}
 	return live
 }
+
 func (k *Kernel) Refresh() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -245,12 +251,14 @@ func (k *Kernel) Refresh() error {
 	k.targets = live
 	return err
 }
+
 func (k *Kernel) Available(name string) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	_, ok := k.targets[name]
 	return ok
 }
+
 func (k *Kernel) Publish(c *config.Config, s fakeip.State) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -285,6 +293,7 @@ func (k *Kernel) Publish(c *config.Config, s fakeip.State) error {
 	k.j = j
 	return nil
 }
+
 func (k *Kernel) Active(a netip.Addr) (bool, error) {
 	flows, err := nl.ConntrackTableList(nl.ConntrackTable, nl.FAMILY_V4)
 	if err != nil {
@@ -297,6 +306,7 @@ func (k *Kernel) Active(a netip.Addr) (bool, error) {
 	}
 	return false, nil
 }
+
 func (k *Kernel) Cleanup() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()

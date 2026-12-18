@@ -1,9 +1,10 @@
 package policy
 
 import (
-	"github.com/yitso/localhost53/internal/config"
 	"net/netip"
 	"testing"
+
+	"github.com/yitso/localhost53/internal/config"
 )
 
 func TestOrdered(t *testing.T) {

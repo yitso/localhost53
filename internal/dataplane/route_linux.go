@@ -83,6 +83,7 @@ func discover(e config.Egress, c *config.Config) (Health, error) {
 	}
 	return h, nil
 }
+
 func probe(e config.Egress, s config.Server, h Health) error {
 	if !e.Probe.IsValid() {
 		return nil
@@ -105,6 +106,7 @@ func probe(e config.Egress, s config.Server, h Health) error {
 	}
 	return conn.Close()
 }
+
 func routingRule(s config.Server, e config.Egress) *nl.Rule {
 	mask := s.Mask()
 	r := nl.NewRule()
@@ -116,15 +118,19 @@ func routingRule(s config.Server, e config.Egress) *nl.Rule {
 	r.Mark = s.Mark(e)
 	return r
 }
+
 func sameRule(r nl.Rule, w *nl.Rule) bool {
 	return r.Priority == w.Priority && r.Protocol == protocol && r.Mark == w.Mark && r.Mask != nil && *r.Mask == *w.Mask && r.Table == w.Table && r.Src == nil && r.Dst == nil && r.IifName == "" && r.OifName == "" && !r.Invert && r.IPProto == 0 && r.Sport == nil && r.Dport == nil && r.UIDRange == nil && r.Tos == 0
 }
+
 func privateRoutes(e config.Egress) ([]nl.Route, error) {
 	return nl.RouteListFiltered(nl.FAMILY_V4, &nl.Route{Table: e.Table}, nl.RT_FILTER_TABLE)
 }
+
 func ownedRoute(r nl.Route, metric int) bool {
 	return r.Protocol == protocol && (r.Dst == nil || r.Dst.String() == "0.0.0.0/0") && ((r.Priority == metric && r.Type == unix.RTN_UNICAST) || (r.Priority == metric+1 && r.Type == unix.RTN_UNREACHABLE))
 }
+
 func inspect(s config.Server, e config.Egress, metric int, recovering bool) (bool, []nl.Route, error) {
 	rules, err := nl.RuleList(nl.FAMILY_V4)
 	if err != nil {
@@ -152,6 +158,7 @@ func inspect(s config.Server, e config.Egress, metric int, recovering bool) (boo
 	}
 	return found, rs, nil
 }
+
 func reconcileRoute(s config.Server, e config.Egress, h Health, metric int) error {
 	hasRule, rs, err := inspect(s, e, metric, true)
 	if err != nil {

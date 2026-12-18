@@ -1,10 +1,11 @@
 package dataplane
 
 import (
+	"testing"
+
 	nl "github.com/vishvananda/netlink"
 	"github.com/yitso/localhost53/internal/config"
 	"golang.org/x/sys/unix"
-	"testing"
 )
 
 func TestOwnership(t *testing.T) {
@@ -24,6 +25,7 @@ func TestOwnership(t *testing.T) {
 		t.Fatal("wrong route ownership")
 	}
 }
+
 func TestExplicitFallback(t *testing.T) {
 	c := &config.Config{Egress: []config.Egress{{Name: "a"}, {Name: "b"}}}
 	h := map[string]Health{"a": {Error: "down"}, "b": {}}

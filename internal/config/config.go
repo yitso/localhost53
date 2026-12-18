@@ -3,7 +3,6 @@ package config
 import (
 	"bytes"
 	"fmt"
-	"go.yaml.in/yaml/v3"
 	"io"
 	"net/netip"
 	"os"
@@ -11,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 )
 
 type Config struct {
@@ -22,6 +23,7 @@ type Config struct {
 	GeoFile string                    `yaml:"geo_file"`
 	Geo     map[string][]netip.Prefix `yaml:"-" json:"-"`
 }
+
 type Server struct {
 	LAN      string `yaml:"lan_interface"`
 	Address  netip.Prefix
@@ -29,6 +31,7 @@ type Server struct {
 	Shift    int            `yaml:"mark_shift"`
 	Priority int            `yaml:"rule_priority"`
 }
+
 type DNS struct {
 	Enabled     bool
 	Upstream    []netip.AddrPort
@@ -36,6 +39,7 @@ type DNS struct {
 	Cache       int  `yaml:"cache_size"`
 	VIP         Pool `yaml:"virtual_ip"`
 }
+
 type Pool struct {
 	Enabled bool
 	Start   netip.Addr `yaml:"pool_start"`
@@ -52,6 +56,7 @@ type Gateway struct {
 	Enabled bool
 	Default string `yaml:"default_egress"`
 }
+
 type Egress struct {
 	Name, Interface string
 	ID, Table       int
@@ -60,10 +65,12 @@ type Egress struct {
 	Probe           netip.AddrPort
 	Fallback        string
 }
+
 type Rule struct {
 	Match  Match
 	Egress string
 }
+
 type Match struct {
 	Domain       []string
 	Suffix       []string `yaml:"domain_suffix"`
@@ -86,6 +93,7 @@ func (m Match) Number() uint8 {
 	n, _ := strconv.Atoi(m.Protocol)
 	return uint8(n)
 }
+
 func (s Server) Mask() uint32         { return 255 << s.Shift }
 func (s Server) Mark(e Egress) uint32 { return uint32(e.ID) << s.Shift }
 func (s Server) Allowed(a netip.Addr) bool {
@@ -96,6 +104,7 @@ func (s Server) Allowed(a netip.Addr) bool {
 	}
 	return false
 }
+
 func Load(path string) (*Config, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -103,6 +112,7 @@ func Load(path string) (*Config, error) {
 	}
 	return Parse(b)
 }
+
 func checkNode(n *yaml.Node) error {
 	if n.Kind == yaml.AliasNode || n.Tag == "!!merge" || n.Tag == "!!float" || n.Tag == "!!null" {
 		return fmt.Errorf("unsupported YAML value at line %d", n.Line)
@@ -114,6 +124,7 @@ func checkNode(n *yaml.Node) error {
 	}
 	return nil
 }
+
 func Parse(b []byte) (*Config, error) {
 	if len(b) > 1<<20 {
 		return nil, fmt.Errorf("configuration exceeds 1 MiB")
@@ -153,9 +164,11 @@ func prefixes(ps []netip.Prefix) bool {
 	}
 	return true
 }
+
 func ValidIP(a netip.Addr) bool {
 	return a.Is4() && a.IsGlobalUnicast() && a.As4()[0] != 0 && a.As4()[0] < 224
 }
+
 func (s Server) Host(a netip.Addr) bool {
 	if !ValidIP(a) || !s.Address.Contains(a) || a == s.Address.Masked().Addr() {
 		return false
@@ -163,6 +176,7 @@ func (s Server) Host(a netip.Addr) bool {
 	b := a.Next()
 	return s.Address.Contains(b)
 }
+
 func (c *Config) validate() error {
 	s, d, p, g := c.Server, c.DNS, c.DNS.VIP, c.Gateway
 	if !iface.MatchString(s.LAN) || s.LAN == "lo" || !s.Host(s.Address.Addr()) || s.Address.Bits() < 8 || len(s.Clients) == 0 || len(s.Clients) > 64 || !prefixes(s.Clients) {
@@ -255,6 +269,9 @@ func (c *Config) validate() error {
 			return bad
 		}
 		if len(m.Domain)+len(m.Suffix)+len(m.Source)+len(m.CIDR)+len(m.GeoIP)+len(m.Ports) > 256 {
+			return bad
+		}
+		if (m.Source != nil && len(m.Source) == 0) || (m.CIDR != nil && len(m.CIDR) == 0) || (m.GeoIP != nil && len(m.GeoIP) == 0) || (m.Domain != nil && len(m.Domain) == 0) || (m.Suffix != nil && len(m.Suffix) == 0) || (m.Ports != nil && len(m.Ports) == 0) {
 			return bad
 		}
 		if !m.HasDomain() && len(m.Source)+len(m.CIDR)+len(m.GeoIP) == 0 && m.Protocol == "" && i != len(c.Rules)-1 {

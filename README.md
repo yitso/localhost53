@@ -1,7 +1,106 @@
 # localhost53
 
-A DNS-aware IPv4 gateway for an existing Linux host. Keep your router, DHCP
-server and network interfaces. Clients opt in with DNS or DNS plus gateway.
+[![Linux checks](https://github.com/yitso/localhost53/actions/workflows/linux.yml/badge.svg)](https://github.com/yitso/localhost53/actions/workflows/linux.yml)
 
-See [the design](docs/architecture.md) and [example configuration](configs/example.yaml).
-Licensed under MIT.
+A self-hosted DNS resolver and programmable IPv4 gateway for Linux amd64 and
+arm64. Keep your existing router, DHCP, Wi-Fi and Internet connection. Choose
+an exit by name or address using interfaces that Linux already knows how to
+route through. No client installation is needed.
+
+| Client settings | What happens |
+| --- | --- |
+| DNS = 192.168.50.2, gateway = 192.168.50.1 | Ordinary A records stay real. For selected answers, the client connects to a reserved on-link IPv4 address. Linux translates and routes the connection. |
+| DNS and gateway = 192.168.50.2 | The same virtual addresses work. Other off-LAN IPv4 packets use ordered rules and a default exit, including direct IP and encrypted tunnel outer packets. |
+
+The two client types can coexist on one LAN. For a gateway without virtual
+addresses, disable the pool and remove its bounds. Set `dns.enabled: false`
+for IP-only routing and remove domain rules. See the [example](configs/example.yaml)
+and the [architecture and policy reference](docs/architecture.md).
+
+## Try it in isolation first
+
+Use Go 1.26 or newer, Linux with nftables, IPv4 NAT, conntrack netlink and
+policy routing. An ARM64 Linux VM needs a bridged adapter reachable by the
+clients. A private NAT-only VM adapter usually cannot answer LAN ARP.
+
+```sh
+go build -o localhost53 ./cmd/localhost53
+go vet ./...
+go test -race ./...
+./localhost53 validate --config configs/example.yaml
+./localhost53 plan --config configs/example.yaml
+```
+
+The [integration test](tests/integration/run.sh) needs a disposable Linux
+machine with root, iproute2, nftables, dig, curl, sysctl, Bash and Python 3.
+Run `sudo bash tests/integration/run.sh` from the repository root after building.
+It uses new network namespaces, veth pairs and offline endpoints. It never
+changes the host's interfaces, routes or forwarding sysctls.
+
+## Deploy
+
+1. Give the Linux host a stable LAN address. Reserve every virtual address
+   outside DHCP and other static assignments. Confirm ARP works between clients
+   and host. The daemon probes for conflicts before adding the /32 aliases.
+   Sleeping hosts, packet loss and wireless isolation can hide conflicts.
+   Without a reserved pool, DNS-only steering is unsafe and startup is rejected.
+2. Copy the example to `config.yaml`. Check each next hop, source and interface.
+   Use an unused routing table per exit. Reserve the mark byte in **both**
+   packet and conntrack marks. Check `ip -4 rule`, `ip -4 route show table all`
+   and `nft list ruleset`, including marks used by other software. Use a
+   dedicated LAN ingress for gateway mode. The daemon drops unclassified
+   forwarded packets arriving there and never overrides another firewall's drop.
+3. Prepare host networking deliberately. Enable IPv4 forwarding only on a
+   suitably firewalled host. Require `net.ipv4.ip_forward=1` and
+   `net.ipv4.conf.{all,LAN}.send_redirects=0` (both entries).
+   Use loose reverse-path filtering (2) on each exit if routing is asymmetric.
+   Strict effective rp_filter makes an exit unavailable. The daemon writes no
+   sysctls. Keep a baseline firewall blocking unsolicited WAN forwarding and
+   unauthorized LAN transit even while the service is stopped. Permit the
+   intended forwarded traffic and established replies, plus TCP/UDP 53 from
+   approved clients. Keep the LAN trusted. Source CIDRs do not authenticate devices.
+4. Run with CAP_NET_ADMIN for netlink, nftables and socket marks,
+   CAP_NET_RAW for ARP and device binding, and CAP_NET_BIND_SERVICE for DNS
+   where port 53 is privileged. Provide a persistent, private, service-owned
+   directory at `/var/lib/localhost53` (0700). Root in an isolated VM is useful
+   for initial testing. Keep port 53 free at the configured address.
+
+```sh
+sudo ./localhost53 run --config config.yaml
+# In another shell
+sudo ./localhost53 status
+# Send SIGHUP to reload policy. SIGINT or SIGTERM stops and cleans up.
+# After a crash, restart with the same config and state, or run
+sudo ./localhost53 cleanup
+```
+
+`validate` and `plan` are offline. Runtime checks include actual LAN address,
+ownership and ARP conflicts. `status` prints the last journal snapshot including
+rules, health and bindings. `--state-dir /absolute/path` overrides the state
+directory for each command. Keep it unchanged across restarts. Cleanup leaves
+leases on disk to protect clients with cached answers. Treat that file as
+private DNS history. Never copy active state between hosts.
+
+## Limits
+
+* DNS-only steering misses hardcoded IPs, independent encrypted DNS, old
+  cached results and traffic that never reaches this host. Avoid secondary
+  resolvers on participating clients. DNS caches that ignore TTLs can outlive
+  the configured grace period.
+* Gateway mode cannot control traffic bypassing this gateway, native IPv6,
+  encrypted VPN contents or enterprise security policies. Local peers still
+  communicate directly. There is no TLS interception, VPN service, DHCP,
+  router configuration, subscription download or interface provisioning.
+* Virtual IPs need a reachable on-link pool, working ARP and compatible LAN
+  isolation policies. Budget one address per distinct name, real IP and
+  forwarding decision, including draining answers. A CDN can use many slots.
+  Failed publication, exhaustion and unavailable strict exits return SERVFAIL.
+* Selected AAAA, HTTPS and SVCB queries receive an empty successful answer.
+  Rewrites clear AD and strip signatures. Validating clients may reject
+  synthetic data. The daemon does not validate DNSSEC itself. Plain DNS to
+  numeric upstream addresses requires a trusted path.
+* Use a small home network. Rule publication rebuilds a private nftables
+  table atomically. Very large policies, GeoIP datasets or binding counts may
+  exceed the kernel's netlink transaction limits. Test your exact configuration.
+
+[MIT license](LICENSE).

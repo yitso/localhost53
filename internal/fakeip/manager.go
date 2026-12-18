@@ -4,13 +4,14 @@ package fakeip
 import (
 	"errors"
 	"fmt"
-	"github.com/yitso/localhost53/internal/config"
-	"github.com/yitso/localhost53/internal/policy"
 	"net/netip"
 	"reflect"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/yitso/localhost53/internal/config"
+	"github.com/yitso/localhost53/internal/policy"
 )
 
 type Lease struct {
@@ -21,29 +22,35 @@ type Lease struct {
 	Until     time.Time
 	Retired   time.Time
 }
+
 type Observation struct {
 	Client, Real netip.Addr
 	Names        []string
 	Until        time.Time
 }
+
 type State struct {
 	Leases []Lease
 	Seen   []Observation
 }
+
 type Answer struct {
 	Real  netip.Addr
 	Names []string
 	TTL   uint32
 }
+
 type Result struct {
 	Address netip.Addr
 	TTL     uint32
 }
+
 type Backend interface {
 	Publish(*config.Config, State) error
 	Active(netip.Addr) (bool, error)
 	Available(string) bool
 }
+
 type Manager struct {
 	mu      sync.Mutex
 	c       *config.Config
@@ -55,11 +62,13 @@ type Manager struct {
 func New(c *config.Config, s State, b Backend) *Manager {
 	return &Manager{c: c, state: s, backend: b, now: time.Now}
 }
+
 func (m *Manager) Snapshot() (*config.Config, State) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.c, m.state
 }
+
 func (m *Manager) Reload(c *config.Config) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -75,6 +84,7 @@ func (m *Manager) Reload(c *config.Config) error {
 	m.c = c
 	return nil
 }
+
 func (s State) clone() State { return State{slices.Clone(s.Leases), slices.Clone(s.Seen)} }
 func (s *State) allocate(p config.Pool, l Lease) (netip.Addr, error) {
 	used := map[netip.Addr]bool{}
@@ -124,6 +134,7 @@ func (s *State) observe(o Observation, now time.Time) error {
 	s.Seen = append(s.Seen, o)
 	return nil
 }
+
 func (m *Manager) Answers(src netip.Addr, answers []Answer) ([]Result, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
