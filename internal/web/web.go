@@ -34,6 +34,7 @@ type Exit struct {
 	Effective, Error      string
 }
 type Snapshot struct {
+	ResolverOnly bool
 	Now, Started time.Time
 	Server       config.Server
 	DNS          config.DNS
@@ -151,7 +152,26 @@ func (c *Console) trace(w http.ResponseWriter, r *http.Request) {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 	d.DisallowUnknownFields()
 	cfg := c.Config()
-	if d.Decode(&q) != nil || d.Decode(new(any)) != io.EOF || !cfg.Server.Allowed(q.Client) || !config.ValidIP(q.Destination) || cfg.Server.Address.Contains(q.Destination) || q.Protocol == 0 || len(q.Domain) > 254 || ((q.Protocol == 6 || q.Protocol == 17) != (q.Port != 0)) {
+	if d.Decode(&q) != nil || d.Decode(new(any)) != io.EOF || !cfg.Server.Allowed(q.Client) || len(q.Domain) > 254 {
+		http.Error(w, "invalid client or domain", 400)
+		return
+	}
+	if cfg.ResolverOnly {
+		if q.Domain == "" {
+			http.Error(w, "domain required", 400)
+			return
+		}
+		name, n := policy.DNS(cfg, q.Client, q.Domain)
+		if name == "" {
+			name = cfg.DNS.Upstream[0].String()
+		}
+		respond(w, struct {
+			Resolver string
+			DNSRule  int
+		}{name, n})
+		return
+	}
+	if !config.ValidIP(q.Destination) || cfg.Server.Address.Contains(q.Destination) || q.Protocol == 0 || ((q.Protocol == 6 || q.Protocol == 17) != (q.Port != 0)) {
 		http.Error(w, "invalid client, destination or transport", 400)
 		return
 	}

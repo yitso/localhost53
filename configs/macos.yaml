@@ -1,0 +1,24 @@
+# Native macOS DNS server. No administrator privileges or system setup.
+mode: resolver
+server:
+  lan_interface: lo0
+  address: 127.0.0.1/32
+  allowed_clients: [127.0.0.1/32]
+dns:
+  port: 1053
+  default_resolver: mac
+  resolvers:
+    - name: mac
+      type: system
+    - name: secure
+      type: doh
+      url: https://cloudflare-dns.com/dns-query
+      bootstrap: [1.1.1.1, 1.0.0.1]
+  rules:
+    - match:
+        domain_suffix: [example.com]
+      resolver: secure
+web:
+  listen: 127.0.0.1:8053
+  allow_reload: true
+  allow_edit: false

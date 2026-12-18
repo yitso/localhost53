@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package main
 
 import (
@@ -87,5 +89,52 @@ func (s *secureDNS) serve(h *resolver.Handler, failed chan<- error) func() {
 		for _, stop := range servers {
 			stop()
 		}
+	}
+}
+
+func listeners(c *config.Config) (net.PacketConn, net.Listener, error) {
+	lc := lanConfig(c)
+	port := c.DNS.Port
+	if port == 0 {
+		port = 53
+	}
+	addr := netip.AddrPortFrom(c.Server.Address.Addr(), port).String()
+	udp, err := lc.ListenPacket(context.Background(), "udp4", addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	tcp, err := lc.Listen(context.Background(), "tcp4", addr)
+	if err != nil {
+		udp.Close()
+		return nil, nil, err
+	}
+	return udp, netutil.LimitListener(tcp, c.DNS.Concurrency), nil
+}
+
+func serveDNS(ctx context.Context, udp net.PacketConn, tcp net.Listener, secure *secureDNS, h *resolver.Handler, failed chan<- error) func() {
+	var servers []*dns.Server
+	probeCtx, stopProbes := context.WithCancel(ctx)
+	probesDone := make(chan struct{})
+	go func() {
+		defer close(probesDone)
+		h.Monitor(probeCtx)
+	}()
+
+	stopTLS := secure.serve(h, failed)
+	for _, srv := range []*dns.Server{{PacketConn: udp, UDPSize: 4096}, {Listener: tcp}} {
+		srv.Handler = h
+		srv.ReadTimeout = 3 * time.Second
+		srv.WriteTimeout = 3 * time.Second
+		go func() { failed <- srv.ActivateAndServe() }()
+		servers = append(servers, srv)
+	}
+	return func() {
+		stopProbes()
+		for _, srv := range servers {
+			srv.Shutdown()
+		}
+		stopTLS()
+		<-probesDone
+		h.Close()
 	}
 }

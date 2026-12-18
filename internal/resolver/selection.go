@@ -13,6 +13,7 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/yitso/localhost53/internal/config"
+	"github.com/yitso/localhost53/internal/fakeip"
 )
 
 type session struct {
@@ -31,6 +32,12 @@ type Health struct {
 	Error             string
 }
 
+func (h *Handler) Config() *config.Config {
+	h.generation.RLock()
+	defer h.generation.RUnlock()
+	return h.plan
+}
+
 // SetRoute supplies a live route lookup. Set it before serving requests.
 func (h *Handler) SetRoute(f func(string) (Route, error)) { h.path = f }
 
@@ -39,7 +46,11 @@ func (h *Handler) SetRoute(f func(string) (Route, error)) { h.path = f }
 func (h *Handler) Reload(c *config.Config) error {
 	h.generation.Lock()
 	defer h.generation.Unlock()
-	if err := h.manager.Reload(c); err != nil {
+	if h.manager == nil {
+		if err := fakeip.Reloadable(h.plan, c); err != nil {
+			return err
+		}
+	} else if err := h.manager.Reload(c); err != nil {
 		return err
 	}
 	h.reset()

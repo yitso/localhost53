@@ -2,8 +2,29 @@
 
 [![Linux checks](https://github.com/yitso/localhost53/actions/workflows/linux.yml/badge.svg)](https://github.com/yitso/localhost53/actions/workflows/linux.yml)
 
-A self-hosted DNS resolver and programmable IPv4 gateway for Linux amd64 and
-arm64. Keep your existing router, DHCP, Wi-Fi and Internet connection. Choose
+[![macOS checks](https://github.com/yitso/localhost53/actions/workflows/macos.yml/badge.svg)](https://github.com/yitso/localhost53/actions/workflows/macos.yml)
+
+A self-hosted DNS resolver for macOS and Linux, with a programmable IPv4
+gateway on Linux amd64 and arm64. Keep your router, DHCP and Wi-Fi.
+
+## Native macOS DNS
+
+Run as an ordinary user with Go 1.26 or newer. The [Mac profile](configs/macos.yaml)
+listens on 127.0.0.1 port 1053, serves a token-protected [local console](docs/macos.png)
+and leaves system DNS, interfaces, routing and firewall settings alone.
+
+```sh
+go build -o localhost53 ./cmd/localhost53
+./localhost53 run --config configs/macos.yaml
+```
+
+See the [macOS guide](docs/macos.md) for local testing, private LAN access,
+per-interface DNS and encrypted upstreams. Native macOS returns real
+addresses. Virtual IPs and gateway forwarding require Linux.
+
+## Linux gateway
+
+Choose
 an exit by name or address using interfaces that Linux already knows how to
 route through. No client installation is needed.
 
@@ -46,7 +67,7 @@ changes the host's interfaces, routes or forwarding sysctls.
 
 ## Choosing a deployment
 
-On a Mac mini, run the Linux arm64 binary in a dedicated Linux VM with a
+For full forwarding on a Mac mini, run Linux arm64 in a dedicated VM with a
 bridged LAN adapter. Verify client ARP reachability before deploying. The
 forwarding code requires Linux. A standard [Docker bridge](https://docs.docker.com/engine/network/drivers/bridge/)
 puts containers on a separate network. Publishing port 53 alone leaves
@@ -60,7 +81,7 @@ is not automatically available in a bridged VM. Configure the tunnel externally
 in Linux or provide a separately managed gateway. Check UDP support, policy
 marks, return routes and the provider's forwarding policy.
 
-## Deploy
+## Deploy the Linux gateway
 
 1. Give the Linux host a stable LAN address. Reserve every virtual address
    outside DHCP and other static assignments. Confirm ARP works between clients

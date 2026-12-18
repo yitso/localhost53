@@ -14,8 +14,8 @@
     <section id="login">
       <form id="signin" class="card">
         <div class="brand"><img width="40" height="40" src="/logo.svg" alt="" />localhost53</div>
-        <h1>登录网关控制台</h1>
-        <p>请输入服务启动时生成的访问令牌。令牌保存在网关状态目录下的 <code>web.token</code> 文件中。</p>
+        <h1>登录 localhost53</h1>
+        <p>请输入服务启动时生成的访问令牌。令牌保存在服务状态目录下的 <code>web.token</code> 文件中。</p>
         <label
           >访问令牌<input
             id="secret"
@@ -75,11 +75,16 @@
           <h2>策略试算</h2>
           <button type="button" class="close" aria-label="关闭">×</button>
         </div>
-        <p>按输入的条件检查当前规则。仅模拟新连接的规则匹配，不查询 DNS 或发送实际流量。</p>
+        <p id="trace-help">按输入的条件检查当前规则。仅模拟新连接的规则匹配，不查询 DNS 或发送实际流量。</p>
         <label>客户端 IPv4<input id="client" required placeholder="192.168.50.100" /></label>
-        <label>域名（可选）<input id="domain" maxlength="253" placeholder="example.com" /></label>
-        <label>真实目标 IPv4<input id="destination" required placeholder="203.0.113.10" /></label>
-        <div class="pair">
+        <label
+          ><span id="domain-title">域名（可选）</span
+          ><input id="domain" maxlength="253" placeholder="example.com"
+        /></label>
+        <label id="ip-field"
+          >真实目标 IPv4<input id="destination" required placeholder="203.0.113.10"
+        /></label>
+        <div class="pair" id="transport-fields">
           <label
             >协议<select id="protocol">
               <option value="6">TCP</option>
@@ -98,9 +103,7 @@
         <h2>重新加载策略？</h2>
         <button class="close" aria-label="关闭">×</button>
       </div>
-      <p>
-        从启动时的 YAML 文件重新读取规则、GeoIP 和默认出口。校验失败时保留当前策略。已有映射保持原有选择。
-      </p>
+      <p>从启动时的 YAML 文件重新读取可热更新的策略。校验失败时保留当前策略。</p>
       <button id="apply" class="primary">确认重载</button>
     </dialog>
     <div id="toast" role="status" hidden></div>

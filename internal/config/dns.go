@@ -91,12 +91,17 @@ func (c *Config) validateDNS(exits map[string]string) error {
 		if r.Probe != "" && !validName(Domain(r.Probe)) {
 			return bad
 		}
-		if r.Type != "interface" && r.Interface != "" || r.Type != "doh" && (r.URL != "" || len(r.Bootstrap) > 0) || r.Type != "dot" && r.Type != "doq" && r.ServerName != "" {
+		if r.Type != "interface" && r.Interface != "" {
+			if !c.ResolverOnly || r.Type == "system" || !iface.MatchString(r.Interface) {
+				return bad
+			}
+		}
+		if r.Type != "doh" && (r.URL != "" || len(r.Bootstrap) > 0) || r.Type != "dot" && r.Type != "doq" && r.ServerName != "" {
 			return bad
 		}
 		switch r.Type {
 		case "udp", "tcp", "dot", "doq":
-			if !c.SafeUpstream(r.Address.Addr()) || r.Address.Port() == 0 {
+			if !c.safeEndpoint(r.Address) {
 				return bad
 			}
 			if (r.Type == "dot" || r.Type == "doq") && (!validName(Domain(r.ServerName)) || strings.Contains(r.ServerName, "_")) {

@@ -59,16 +59,32 @@ let data,
   page = 'overview',
   toastTimer;
 const view = $('view');
-document.querySelector('nav').innerHTML = Object.entries(pages)
-  .map(
-    ([key, [ico, title]]) =>
-      (key === 'overview'
-        ? '<div class="group">监控</div>'
-        : key === 'rules'
-          ? '<div class="group">管理</div>'
-          : '') + `<a href="#${key}">${icon(ico)}${title}</a>`,
-  )
-  .join('');
+function nativeView() {
+  delete pages.exits;
+  delete pages.mappings;
+  delete pages.rules;
+  pages.settings[1] = '服务配置';
+  $('trace-help').textContent = '检查当前 DNS 分流规则，不会发送查询。';
+  $('domain-title').textContent = '查询域名';
+  $('domain').required = true;
+  $('ip-field').hidden = $('transport-fields').hidden = true;
+  $('destination').disabled = $('port').disabled = $('protocol').disabled = true;
+  renderNav();
+  route();
+}
+function renderNav() {
+  document.querySelector('nav').innerHTML = Object.entries(pages)
+    .map(
+      ([key, [ico, title]]) =>
+        (key === 'overview'
+          ? '<div class="group">监控</div>'
+          : key === 'rules' || (key === 'settings' && !pages.rules)
+            ? '<div class="group">管理</div>'
+            : '') + `<a href="#${key}">${icon(ico)}${title}</a>`,
+    )
+    .join('');
+}
+renderNav();
 $('refresh').innerHTML = icon('refresh');
 $('simulate').innerHTML = icon('trace') + '策略试算';
 $('logout').innerHTML = icon('logout') + '退出登录';
@@ -116,7 +132,7 @@ function logout() {
   ])
     $(id).textContent = '';
   $('evaluate').reset();
-  $('port').disabled = false;
+  $('port').disabled = !pages.rules;
   document.querySelectorAll('dialog').forEach((d) => d.close());
   $('secret').focus();
 }
@@ -138,7 +154,13 @@ async function api(path, body) {
     throw Error('令牌无效');
   }
   if (!response.ok)
-    throw Error(response.status === 400 ? '请检查允许的客户端地址、非本地目标 IPv4 和端口。' : text);
+    throw Error(
+      response.status === 400
+        ? data?.ResolverOnly
+          ? '请检查允许的客户端地址和域名。'
+          : '请检查允许的客户端地址、非本地目标 IPv4 和端口。'
+        : text,
+    );
   return text ? JSON.parse(text) : null;
 }
 let pending = false;
@@ -153,14 +175,15 @@ async function refresh() {
     $('secret').value = '';
     $('offline').hidden = true;
     $('live').classList.remove('lost');
-    render();
+    if (data.ResolverOnly && pages.rules) nativeView();
+    else render();
   } catch (e) {
     if (token && data) {
-      $('offline').textContent = '无法连接网关，当前显示上次成功获取的数据。';
+      $('offline').textContent = '无法连接服务，当前显示上次成功获取的数据。';
       $('offline').hidden = false;
       $('live').classList.add('lost');
     } else if (token) {
-      $('login-error').textContent = '连接失败，请检查网关服务。';
+      $('login-error').textContent = '连接失败，请检查服务。';
       token = '';
     }
   } finally {
@@ -207,7 +230,7 @@ function metrics() {
     p = data.DNS.VIP;
   const ip = (s) => s.split('.').reduce((n, v) => n * 256 + Number(v), 0);
   const capacity = p.Enabled ? ip(p.End) - ip(p.Start) + 1 : 0;
-  const up = data.Exits.filter((e) => !e.Error).length;
+  const up = data.Exits?.filter((e) => !e.Error).length || 0;
   const count = (n, total) => `${n}<small> / ${total}</small>`;
   return (
     `<div class="grid">` +
@@ -225,20 +248,28 @@ function metrics() {
       dns ? ratio : '—',
       dns ? '命中 ' + fmt(t.Hits) + ' 次查找' : 'DNS 未启用',
     ) +
-    metric(
-      'maps',
-      'violet',
-      '虚拟地址',
-      p.Enabled ? count(used, capacity) : '—',
-      p.Enabled ? '剩余 ' + (capacity - used) + ' 个地址' : '虚拟地址池未启用',
-    ) +
-    metric(
-      'exits',
-      'amber',
-      '可用出口',
-      count(up, data.Exits.length),
-      up === data.Exits.length ? '全部出口正常' : data.Exits.length - up + ' 个出口不可用',
-    ) +
+    (data.ResolverOnly
+      ? metric(
+          'dns',
+          'violet',
+          '上游解析器',
+          fmt(data.DNS.Resolvers?.length || data.DNS.Upstream?.length || 0),
+          '默认 · ' + (data.DNS.DefaultResolver || '按顺序查询'),
+        ) + metric('config', 'amber', 'DNS 分流规则', fmt(data.DNS.DNSRules?.length || 0), '首条匹配生效')
+      : metric(
+          'maps',
+          'violet',
+          '虚拟地址',
+          p.Enabled ? count(used, capacity) : '—',
+          p.Enabled ? '剩余 ' + (capacity - used) + ' 个地址' : '虚拟地址池未启用',
+        ) +
+        metric(
+          'exits',
+          'amber',
+          '可用出口',
+          count(up, data.Exits.length),
+          up === data.Exits.length ? '全部出口正常' : data.Exits.length - up + ' 个出口不可用',
+        )) +
     '</div>'
   );
 }
@@ -412,6 +443,16 @@ function rules() {
   return `<section class="card"><div class="row table-heading"><h2>策略规则 · 首条匹配生效</h2>${data.AllowReload ? '<button id="reload">' + icon('refresh') + '重载策略</button>' : '<span class="muted">只读</span>'}</div>${grid(['顺序', '匹配条件', '出口'], rows + '<tr><td>默认</td><td>未命中规则的网关流量</td><td>' + last + '</td></tr>')}</section>`;
 }
 function settings() {
+  if (data.ResolverOnly)
+    return details('macOS 原生解析服务', [
+      ['监听接口', data.Server.LAN],
+      ['地址与前缀', data.Server.Address],
+      ['DNS 端口', data.DNS.Port],
+      ['允许的客户端', data.Server.Clients.join(', ')],
+      ['系统 DNS、路由与防火墙', '保持不变'],
+      ['网页重载策略', data.AllowReload ? '允许' : '禁用'],
+      ['编辑配置', data.AllowEdit ? '允许' : '禁用'],
+    ]);
   const s = data.Server,
     p = data.DNS.VIP;
   return (
@@ -443,7 +484,7 @@ function dns() {
     '<div class="split">' +
     chart() +
     details('解析设置', [
-      ['监听地址', data.Server.Address.split('/')[0] + ':53'],
+      ['监听地址', data.Server.Address.split('/')[0] + ':' + (d.Port || 53)],
       [
         '协议',
         [
@@ -490,7 +531,10 @@ function render() {
     return;
   }
   const content = {
-    overview: () => metrics() + '<div class="split">' + chart() + exits(true) + '</div>' + mappings(true),
+    overview: () =>
+      data.ResolverOnly
+        ? metrics() + chart() + dnsPolicies(data.DNS)
+        : metrics() + '<div class="split">' + chart() + exits(true) + '</div>' + mappings(true),
     exits: () => exits(false),
     mappings: () => mappings(false),
     rules,
@@ -511,6 +555,8 @@ function render() {
     } else
       tools.innerHTML =
         '<span class="muted">只读模式 · 如需编辑，请在 YAML 中启用 web.allow_edit 并重启。</span>';
+    if (data.ResolverOnly && page === 'dns' && data.AllowReload)
+      tools.insertAdjacentHTML('beforeend', '<button id="reload">' + icon('refresh') + '重载策略</button>');
     view.prepend(tools);
   }
   if (view.querySelector('.scroll')) view.querySelector('.scroll').scrollLeft = position;
@@ -580,6 +626,11 @@ $('evaluate').onsubmit = async (e) => {
       Port: $('port').disabled ? 0 : Number($('port').value),
     });
     res.className = 'success';
+    if (data.ResolverOnly) {
+      res.textContent =
+        (x.DNSRule ? '命中第 ' + x.DNSRule + ' 条 DNS 规则' : '默认解析器') + ' → ' + x.Resolver;
+      return;
+    }
     res.textContent =
       (x.Rule ? '命中第 ' + x.Rule + ' 条规则' : '未命中规则') +
       ' · ' +

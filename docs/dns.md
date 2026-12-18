@@ -1,6 +1,9 @@
 # Choosing DNS servers independently of traffic exits
 
-Start with [split-dns.yaml](../configs/split-dns.yaml). Replace the addresses,
+For macOS use [the native profile](macos.md) for listener settings and
+discovery. The selection rules and encrypted transports are shared.
+
+On Linux start with [split-dns.yaml](../configs/split-dns.yaml). Replace the addresses,
 interfaces and resolver operators with ones you trust. The example enables
 the local editor. Remove the web block for a headless deployment.
 

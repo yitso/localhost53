@@ -176,7 +176,15 @@ function upstream() {
               field(p + '.bootstrap', '引导 IPv4 列表', '192.0.2.1, 192.0.2.2', 'list')
           : '',
         r.type === 'interface' ? field(p + '.interface', '读取 DNS 的网卡', 'eth0') : '',
-        choose(p + '.egress', 'DNS 出口', names('egress', r.type === 'interface' ? '发现网卡' : '系统路由')),
+        data.ResolverOnly
+          ? ['interface', 'system'].includes(r.type)
+            ? ''
+            : field(p + '.interface', '绑定网卡（可选）', '留空使用系统路由')
+          : choose(
+              p + '.egress',
+              'DNS 出口',
+              names('egress', r.type === 'interface' ? '发现网卡' : '系统路由'),
+            ),
         choose(p + '.fallback', '备用解析器', names('dns.resolvers', '失败时停止', r.name)),
         field(p + '.probe', '探测域名（可选）', '每 30 秒查询一次 A 记录'),
       ),
@@ -218,6 +226,19 @@ function ruleFields(dnsMode) {
   );
 }
 function systemFields() {
+  if (data.ResolverOnly)
+    return block(
+      'macOS DNS',
+      '监听设置变更需下载配置并重启。程序只绑定已存在的地址。',
+      fieldGrid(
+        field('server.lan_interface', '监听网卡', 'lo0'),
+        field('server.address', 'IPv4 与前缀', '127.0.0.1/32'),
+        field('server.allowed_clients', '允许的客户端 CIDR', '127.0.0.1/32', 'list'),
+        field('dns.port', 'DNS 端口', '1053', 'number'),
+        field('dns.concurrency', '查询并发', '64', 'number'),
+        field('dns.cache_size', '缓存上限', '1024', 'number'),
+      ),
+    );
   return (
     block(
       '局域网',
@@ -280,6 +301,7 @@ function renderFields() {
   const s = $('fields');
   $('edit-error').hidden = true;
   $('edit-tabs').innerHTML = Object.entries(tabs)
+    .filter(([id]) => !data.ResolverOnly || !['rules', 'exits'].includes(id))
     .map(
       ([id, name]) =>
         `<button data-tab="${id}" ${id === section ? 'aria-current="page"' : ''}>${name}</button>`,
@@ -334,7 +356,7 @@ $('fields').oninput = (e) => {
       delete r.url;
       delete r.bootstrap;
     }
-    if (v !== 'interface') delete r.interface;
+    if (v !== 'interface' && (!data.ResolverOnly || v === 'system')) delete r.interface;
     renderFields();
   }
   dirty();

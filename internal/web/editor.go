@@ -22,6 +22,7 @@ import (
 // files, change the console's permissions or change the GeoIP/TLS file paths.
 type Editor struct {
 	Path, Dir    string
+	Parse        func([]byte) (*config.Config, error)
 	Serialize    func(func() error) error
 	Apply, Check func(*config.Config) error
 }
@@ -38,6 +39,12 @@ type preview struct {
 var errConflict = errors.New("configuration changed on disk; reopen the editor")
 
 func version(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
+func (e *Editor) parse(b []byte) (*config.Config, error) {
+	if e.Parse != nil {
+		return e.Parse(b)
+	}
+	return config.Parse(b)
+}
 func (e *Editor) read() (document, []byte, error) {
 	var doc document
 	fi, err := os.Lstat(e.Path)
@@ -49,7 +56,7 @@ func (e *Editor) read() (document, []byte, error) {
 		return doc, nil, err
 	}
 	doc.Revision = version(b)
-	if _, err = config.Parse(b); err != nil {
+	if _, err = e.parse(b); err != nil {
 		return doc, nil, err
 	}
 	err = yaml.Unmarshal(b, &doc.Config)
@@ -129,7 +136,7 @@ func (e *Editor) update(current *config.Config, doc document, save bool) (previe
 	if err = encoder.Close(); err != nil {
 		return out, err
 	}
-	next, err := config.Parse(buf.Bytes())
+	next, err := e.parse(buf.Bytes())
 	if err != nil {
 		return out, err
 	}

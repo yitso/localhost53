@@ -15,14 +15,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/miekg/dns"
 	nl "github.com/vishvananda/netlink"
 	"github.com/yitso/localhost53/internal/config"
 	"github.com/yitso/localhost53/internal/dataplane"
 	"github.com/yitso/localhost53/internal/fakeip"
 	"github.com/yitso/localhost53/internal/resolver"
 	"github.com/yitso/localhost53/internal/web"
-	"golang.org/x/net/netutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -121,21 +119,6 @@ func lanConfig(c *config.Config) net.ListenConfig {
 	}}
 }
 
-func listeners(c *config.Config) (net.PacketConn, net.Listener, error) {
-	lc := lanConfig(c)
-	addr := c.Server.Address.Addr().String() + ":53"
-	udp, err := lc.ListenPacket(context.Background(), "udp4", addr)
-	if err != nil {
-		return nil, nil, err
-	}
-	tcp, err := lc.Listen(context.Background(), "tcp4", addr)
-	if err != nil {
-		udp.Close()
-		return nil, nil, err
-	}
-	return udp, netutil.LimitListener(tcp, c.DNS.Concurrency), nil
-}
-
 func run(c *config.Config, dir, path string) (result error) {
 	k, err := dataplane.Open(dir)
 	if err != nil {
@@ -195,25 +178,7 @@ func run(c *config.Config, dir, path string) (result error) {
 			}
 			return resolver.Route{}, errors.New("unavailable DNS route")
 		})
-		defer h.Close()
-		probeCtx, stopProbes := context.WithCancel(ctx)
-		probesDone := make(chan struct{})
-		go func() {
-			defer close(probesDone)
-			h.Monitor(probeCtx)
-		}()
-		defer func() {
-			stopProbes()
-			<-probesDone
-		}()
-		defer secure.serve(h, failed)()
-		for _, srv := range []*dns.Server{{PacketConn: udp, UDPSize: 4096}, {Listener: tcp}} {
-			srv.Handler = h
-			srv.ReadTimeout = 3 * time.Second
-			srv.WriteTimeout = 3 * time.Second
-			go func() { failed <- srv.ActivateAndServe() }()
-			defer srv.Shutdown()
-		}
+		defer serveDNS(ctx, udp, tcp, &secure, h, failed)()
 	}
 	apply := func(next *config.Config) error {
 		if err := dataplane.CheckUpstreams(next); err != nil {

@@ -45,6 +45,12 @@ type Handler struct {
 
 func New(m *fakeip.Manager) *Handler {
 	c, _ := m.Snapshot()
+	return newHandler(c, m)
+}
+
+func NewResolver(c *config.Config) *Handler { return newHandler(c, nil) }
+
+func newHandler(c *config.Config, m *fakeip.Manager) *Handler {
 	return &Handler{manager: m, cfg: c, plan: c, discover: discover, links: map[string]discovery{}, transports: map[endpoint]*transport{}, health: map[string]Health{}, slots: make(chan struct{}, c.DNS.Concurrency), cache: make(map[string]entry)}
 }
 
@@ -264,6 +270,9 @@ func (h *Handler) resolve(ctx context.Context, q *dns.Msg, src netip.Addr) (*dns
 	defer h.generation.RUnlock()
 	name, _ := policy.DNS(h.plan, src, q.Question[0].Name)
 	s := session{h, name}
+	if h.manager == nil {
+		return s.lookup(ctx, q)
+	}
 	r, err := s.lookupChain(ctx, q)
 	if err != nil || r.Rcode != dns.RcodeSuccess {
 		return r, err

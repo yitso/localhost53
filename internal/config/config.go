@@ -15,14 +15,15 @@ import (
 )
 
 type Config struct {
-	Web     Web
-	Server  Server
-	DNS     DNS
-	Gateway Gateway
-	Egress  []Egress
-	Rules   []Rule
-	GeoFile string                    `yaml:"geo_file"`
-	Geo     map[string][]netip.Prefix `yaml:"-" json:"-"`
+	ResolverOnly bool `yaml:"-"`
+	Web          Web
+	Server       Server
+	DNS          DNS
+	Gateway      Gateway
+	Egress       []Egress
+	Rules        []Rule
+	GeoFile      string                    `yaml:"geo_file"`
+	Geo          map[string][]netip.Prefix `yaml:"-" json:"-"`
 }
 
 type Web struct {
@@ -39,6 +40,7 @@ type Server struct {
 }
 
 type DNS struct {
+	Port        uint16 `yaml:"-"`
 	DNSPolicy   `yaml:",inline"`
 	Encrypted   Encrypted
 	Enabled     bool
@@ -133,29 +135,36 @@ func checkNode(n *yaml.Node) error {
 }
 
 func Parse(b []byte) (*Config, error) {
-	if len(b) > 1<<20 {
-		return nil, fmt.Errorf("configuration exceeds 1 MiB")
-	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(b, &doc); err != nil {
-		return nil, err
-	}
-	if err := checkNode(&doc); err != nil {
-		return nil, err
-	}
 	c := &Config{Server: Server{Shift: 16, Priority: 10530}, DNS: DNS{Concurrency: 64, Cache: 1024, VIP: Pool{TTL: 60, Grace: 300}}}
-	d := yaml.NewDecoder(bytes.NewReader(b))
-	d.KnownFields(true)
-	if err := d.Decode(c); err != nil {
+	if err := decode(b, c); err != nil {
 		return nil, err
-	}
-	if d.Decode(new(any)) != io.EOF {
-		return nil, fmt.Errorf("expected one YAML document")
 	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+func decode(b []byte, target any) error {
+	if len(b) > 1<<20 {
+		return fmt.Errorf("configuration exceeds 1 MiB")
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return err
+	}
+	if err := checkNode(&doc); err != nil {
+		return err
+	}
+	d := yaml.NewDecoder(bytes.NewReader(b))
+	d.KnownFields(true)
+	if err := d.Decode(target); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return fmt.Errorf("expected one YAML document")
+	}
+	return nil
 }
 
 var iface = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$")
@@ -184,10 +193,16 @@ func (s Server) Host(a netip.Addr) bool {
 	return s.Address.Contains(b)
 }
 
-func (c *Config) validate() error {
-	w := c.Web
+func (w Web) validate() error {
 	if (w.Listen.IsValid() && (w.Listen.Addr() != netip.MustParseAddr("127.0.0.1") || w.Listen.Port() < 1024)) || (w.AllowReload || w.AllowEdit) && !w.Listen.IsValid() {
 		return fmt.Errorf("web.listen must be 127.0.0.1 with port 1024..65535 to enable the console")
+	}
+	return nil
+}
+
+func (c *Config) validate() error {
+	if err := c.Web.validate(); err != nil {
+		return err
 	}
 	s, d, p, g := c.Server, c.DNS, c.DNS.VIP, c.Gateway
 	if !iface.MatchString(s.LAN) || s.LAN == "lo" || !s.Host(s.Address.Addr()) || s.Address.Bits() < 8 || len(s.Clients) == 0 || len(s.Clients) > 64 || !prefixes(s.Clients) {
