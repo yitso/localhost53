@@ -15,6 +15,8 @@ import (
 )
 
 type Config struct {
+	HostFakeIP   bool `yaml:"-"`
+	Userspace    bool `yaml:"-"`
 	ResolverOnly bool `yaml:"-"`
 	Web          Web
 	Server       Server
@@ -213,7 +215,7 @@ func (c *Config) validate() error {
 			return fmt.Errorf("allowed_clients must be on LAN")
 		}
 	}
-	if s.Shift < 0 || s.Shift > 24 || s.Priority < 1 || s.Priority > 32000 {
+	if !c.Userspace && (s.Shift < 0 || s.Shift > 24 || s.Priority < 1 || s.Priority > 32000) {
 		return fmt.Errorf("invalid mark_shift or rule_priority")
 	}
 	if !d.Enabled && !g.Enabled || d.Enabled && len(d.Upstream)+len(d.Resolvers) == 0 || len(d.Upstream) > 8 || d.Concurrency < 1 || d.Concurrency > 512 || d.Cache < 0 || d.Cache > 16384 {
@@ -250,6 +252,13 @@ func (c *Config) validate() error {
 	}
 	for _, e := range c.Egress {
 		_, dup := names[e.Name]
+		if c.Userspace {
+			if dup || !label.MatchString(e.Name) || !iface.MatchString(e.Interface) || e.Interface == "lo0" {
+				return fmt.Errorf("invalid userspace egress %q", e.Name)
+			}
+			names[e.Name] = ""
+			continue
+		}
 		if !label.MatchString(e.Name) || dup || !iface.MatchString(e.Interface) || e.Interface == "lo" || e.Table < 256 || e.Table > 2147483647 || tables[e.Table] || e.ID < 1 || e.ID > 255 || ids[e.ID] {
 			return fmt.Errorf("invalid or duplicate egress name, interface, table or id: %q", e.Name)
 		}

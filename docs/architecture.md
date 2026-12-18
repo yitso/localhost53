@@ -3,7 +3,9 @@
 The [native macOS profile](macos.md) shares the resolver, DNS rules,
 encrypted listeners and Web console. It has a separate configuration
 decoder and returns responses before the address mapping stage. The
-kernel forwarding architecture below runs on Linux.
+[experimental macOS gateway](userspace.md) runs the same policy and lease
+manager against a private gVisor Ethernet endpoint. The kernel forwarding
+architecture below runs on Linux.
 
 ## Packet paths
 

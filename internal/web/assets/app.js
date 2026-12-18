@@ -345,9 +345,16 @@ function exitStatus(e) {
 }
 function exits(summary) {
   const list = data.Exits.map((e) => {
-    const identity = `<div class="identity">${symbol('plug')}<div><strong>${esc(e.Name)}</strong><div class="muted">${esc(e.Interface)} · ${esc(e.ActiveSource || '无地址')}</div></div></div>`;
+    const identity = `<div class="identity">${symbol('plug')}<div><strong>${esc(e.Name)}</strong><div class="muted">${esc(e.Interface)} · ${esc(data.Userspace ? (e.Interface === 'system' ? '系统选路' : '绑定接口') : e.ActiveSource || '无地址')}</div></div></div>`;
     const title = `<div class="row">${identity}${exitStatus(e)}</div>`;
     if (summary) return `<div class="exit">${title}</div>`;
+    if (data.Userspace)
+      return details(title, [
+        ['出口选择', e.Interface === 'system' ? '跟随 macOS 路由' : '仅使用指定接口'],
+        ['接口索引', e.Index || '系统选择'],
+        ['连接失败时', '拒绝转发'],
+        ...(e.Error ? [['错误', e.Error]] : []),
+      ]);
     return details(title, [
       ['接口索引', e.Index],
       ['下一跳', e.NextHop || (e.Direct ? '直连' : '自动发现')],
@@ -443,6 +450,18 @@ function rules() {
   return `<section class="card"><div class="row table-heading"><h2>策略规则 · 首条匹配生效</h2>${data.AllowReload ? '<button id="reload">' + icon('refresh') + '重载策略</button>' : '<span class="muted">只读</span>'}</div>${grid(['顺序', '匹配条件', '出口'], rows + '<tr><td>默认</td><td>未命中规则的网关流量</td><td>' + last + '</td></tr>')}</section>`;
 }
 function settings() {
+  if (data.Userspace) {
+    const u = data.Userspace;
+    return details('macOS 用户态网关 · 实验性', [
+      ['虚拟客户端', u.Connected ? '已连接' : '等待连接'],
+      ['允许的地址', data.Server.Clients.join(', ')],
+      ['虚拟网关与 DNS', data.Server.Address],
+      ['活跃连接', fmt(u.Active)],
+      ['累计 TCP / UDP', fmt(u.TCP) + ' / ' + fmt(u.UDP)],
+      ['拒绝 / 出口连接错误', fmt(u.Denied) + ' / ' + fmt(u.DialErrors)],
+      ['系统 DNS、路由与防火墙', '保持不变'],
+    ]);
+  }
   if (data.ResolverOnly)
     return details('macOS 原生解析服务', [
       ['监听接口', data.Server.LAN],
@@ -519,7 +538,9 @@ function render() {
     '已运行 ' +
     duration((Date.parse(data.Now) - Date.parse(data.Started)) / 1000) +
     ' · ' +
-    [data.DNS.Enabled ? 'DNS' : '', data.Gateway.Enabled ? 'IPv4 网关' : ''].filter(Boolean).join(' + ');
+    (data.Userspace
+      ? '用户态 · ' + (data.Userspace.Connected ? fmt(data.Userspace.Active) + ' 个连接' : '等待客户端')
+      : [data.DNS.Enabled ? 'DNS' : '', data.Gateway.Enabled ? 'IPv4 网关' : ''].filter(Boolean).join(' + '));
   $('updated').textContent = '更新于 ' + clock(data.Now) + (live ? ' · 每 5 秒刷新' : '');
   $('alert').textContent = data.LastError || '';
   $('alert').hidden = !data.LastError;

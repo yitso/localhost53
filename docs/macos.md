@@ -5,7 +5,8 @@ Use the native binary for DNS policy, encrypted resolution, caching and the
 keeps its current DNS settings. Only clients that explicitly send queries
 to this listener use the service.
 
-For on-link virtual addresses, connection tracking, NAT and per-flow traffic
+For a single local virtual client, see the [userspace gateway](userspace.md).
+For physical LAN addresses, connection tracking, NAT and per-flow traffic
 routing, run the Linux gateway on a separate host or in a bridged Linux VM.
 Apple documents potential interference between application PF rules, macOS
 services and other products in [TN3165](https://developer.apple.com/documentation/technotes/tn3165-packet-filter-is-not-api).

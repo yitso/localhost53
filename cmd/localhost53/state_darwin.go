@@ -73,7 +73,10 @@ func checkState(dir *os.File, create bool) error {
 }
 
 func cleanSocket(dir string) error {
-	path := filepath.Join(dir, "resolver.sock")
+	return errors.Join(cleanOwnedSocket(dir, "resolver.sock"), cleanOwnedSocket(dir, "ethernet.sock"))
+}
+func cleanOwnedSocket(dir, name string) error {
+	path := filepath.Join(dir, name)
 	fi, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return nil

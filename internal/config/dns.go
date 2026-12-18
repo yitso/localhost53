@@ -92,7 +92,7 @@ func (c *Config) validateDNS(exits map[string]string) error {
 			return bad
 		}
 		if r.Type != "interface" && r.Interface != "" {
-			if !c.ResolverOnly || r.Type == "system" || !iface.MatchString(r.Interface) {
+			if (!c.ResolverOnly && !c.Userspace) || r.Type == "system" || !iface.MatchString(r.Interface) {
 				return bad
 			}
 		}

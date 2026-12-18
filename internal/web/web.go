@@ -19,6 +19,7 @@ import (
 
 	"github.com/yitso/localhost53/internal/config"
 	"github.com/yitso/localhost53/internal/fakeip"
+	"github.com/yitso/localhost53/internal/netstack"
 	"github.com/yitso/localhost53/internal/policy"
 	"github.com/yitso/localhost53/internal/resolver"
 	"golang.org/x/net/netutil"
@@ -35,6 +36,7 @@ type Exit struct {
 }
 type Snapshot struct {
 	ResolverOnly bool
+	Userspace    *netstack.Stats
 	Now, Started time.Time
 	Server       config.Server
 	DNS          config.DNS

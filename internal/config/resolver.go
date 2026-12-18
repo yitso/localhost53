@@ -82,9 +82,10 @@ func (c *Config) safeEndpoint(a netip.AddrPort) bool {
 	if !a.IsValid() || a.Port() == 0 {
 		return false
 	}
-	// Permit an explicitly named local DNS daemon only in the loopback profile.
+	// An explicit high-port local resolver is safe on an isolated virtual link
+	// or in the loopback profile.
 	// Discovery never uses this exception.
-	if c.ResolverOnly && c.Server.LAN == "lo0" && a.Addr() == c.Server.Address.Addr() {
+	if c.ResolverOnly && c.Server.LAN == "lo0" && a.Addr() == c.Server.Address.Addr() || c.Userspace && a.Addr() == netip.MustParseAddr("127.0.0.1") {
 		port := a.Port()
 		return port >= 1024 && port != 5353 && port != c.DNS.Port && port != c.DNS.Encrypted.DoTPort && port != c.DNS.Encrypted.DoHPort && port != c.Web.Listen.Port()
 	}

@@ -1,4 +1,4 @@
-// On macOS only the DNS service runs. No privileged helper or host networking changes.
+// macOS uses ordinary sockets without a privileged helper or host network changes.
 package main
 
 import (
@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/yitso/localhost53/internal/config"
+	"github.com/yitso/localhost53/internal/netstack"
 	"github.com/yitso/localhost53/internal/resolver"
 	"github.com/yitso/localhost53/internal/web"
 )
@@ -35,7 +36,7 @@ func loadResolver(path string) (*config.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := config.ParseResolver(b)
+	c, err := config.ParseMac(b)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +54,7 @@ func execute(args []string) error {
 		return usage
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	path := fs.String("config", "", "macOS resolver YAML")
+	path := fs.String("config", "", "macOS YAML")
 	dir := fs.String("state-dir", "", "private state directory")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
@@ -94,9 +95,16 @@ func execute(args []string) error {
 	}
 	switch args[0] {
 	case "validate":
-		fmt.Println("macOS resolver configuration valid")
+		fmt.Println("macOS configuration valid")
 		return nil
 	case "plan":
+		if c.Userspace {
+			fmt.Printf("Experimental macOS userspace gateway on %s, guest DNS %s:53, client %s, default egress %s. No host network changes.\n", filepath.Join(*dir, "ethernet.sock"), c.Server.Address.Addr(), c.Server.Clients[0], c.Gateway.Default)
+			for _, e := range c.Egress {
+				fmt.Printf("exit %s via %s\n", e.Name, e.Interface)
+			}
+			return nil
+		}
 		fmt.Printf("macOS DNS only. No system DNS, address, route, PF or sysctl changes.\nUDP/TCP %s on %s, DoT %d, DoH %d (0 disabled)\n", netip.AddrPortFrom(c.Server.Address.Addr(), c.DNS.Port), c.Server.LAN, c.DNS.Encrypted.DoTPort, c.DNS.Encrypted.DoHPort)
 		fmt.Printf("Private state %s, default resolver %s, %d DNS rules\n", *dir, c.DNS.DefaultResolver, len(c.DNS.DNSRules))
 		for _, r := range c.DNS.Resolvers {
@@ -111,10 +119,11 @@ func execute(args []string) error {
 		return nil
 	}
 	if os.Geteuid() == 0 {
-		return errors.New("run the macOS resolver as an ordinary user without sudo")
+		return errors.New("run the macOS service as an ordinary user without sudo")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
 	return runNative(ctx, c, *dir, *path)
 }
 
@@ -170,8 +179,10 @@ func checkHost(c *config.Config) error {
 }
 
 func runNative(ctx context.Context, c *config.Config, dir, path string) error {
-	if err := checkHost(c); err != nil {
-		return err
+	if !c.Userspace {
+		if err := checkHost(c); err != nil {
+			return err
+		}
 	}
 	state, err := lockState(dir, true)
 	if err != nil {
@@ -181,17 +192,6 @@ func runNative(ctx context.Context, c *config.Config, dir, path string) error {
 	if err = cleanSocket(dir); err != nil {
 		return err
 	}
-	udp, tcp, err := listeners(c)
-	if err != nil {
-		return err
-	}
-	defer udp.Close()
-	defer tcp.Close()
-	var secure secureDNS
-	defer secure.close()
-	if err = secure.listen(c); err != nil {
-		return err
-	}
 	status, err := net.Listen("unix", filepath.Join(dir, "resolver.sock"))
 	if err != nil {
 		return err
@@ -199,7 +199,46 @@ func runNative(ctx context.Context, c *config.Config, dir, path string) error {
 	defer status.Close()
 	var mu sync.Mutex
 	var lastError string
-	h := resolver.NewResolver(c)
+	var h *resolver.Handler
+	var guest *netstack.Gateway
+	var sweep <-chan time.Time
+	failed := make(chan error, 6)
+	if c.Userspace {
+		guest, err = netstack.New(c, dir)
+		if err != nil {
+			return err
+		}
+		h = guest.DNS
+		eth, err := net.Listen("unix", filepath.Join(dir, "ethernet.sock"))
+		if err != nil {
+			return err
+		}
+		defer eth.Close()
+		session, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); failed <- guest.Serve(session, eth) }()
+		go h.Monitor(session)
+		defer func() { stop(); <-done; h.Close() }()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		sweep = ticker.C
+		slog.Info("experimental macOS userspace gateway ready", "ethernet", eth.Addr().String())
+	} else {
+		udp, tcp, err := listeners(c)
+		if err != nil {
+			return err
+		}
+		defer udp.Close()
+		defer tcp.Close()
+		var secure secureDNS
+		defer secure.close()
+		if err = secure.listen(c); err != nil {
+			return err
+		}
+		h = resolver.NewResolver(c)
+		defer serveDNS(ctx, udp, tcp, &secure, h, failed)()
+		slog.Info("macOS resolver ready", "dns", udp.LocalAddr().String(), "state", dir)
+	}
 	started := time.Now()
 	serialize := func(fn func() error) error { mu.Lock(); defer mu.Unlock(); return fn() }
 	apply := func(next *config.Config) error {
@@ -213,7 +252,10 @@ func runNative(ctx context.Context, c *config.Config, dir, path string) error {
 	reload := func() error {
 		return serialize(func() error {
 			next, err := loadResolver(path)
-			if err == nil {
+			if err == nil && next.Userspace != c.Userspace {
+				err = errors.New("changing mode requires restart")
+			}
+			if err == nil && !next.Userspace {
 				err = checkHost(next)
 			}
 			if err == nil {
@@ -228,9 +270,26 @@ func runNative(ctx context.Context, c *config.Config, dir, path string) error {
 	snapshot := func() web.Snapshot {
 		mu.Lock()
 		defer mu.Unlock()
-		return web.Snapshot{ResolverOnly: true, Now: time.Now(), Started: started, Server: c.Server, DNS: c.DNS, AllowEdit: c.Web.AllowEdit, AllowReload: c.Web.AllowReload, Stats: h.Stats(), Resolvers: h.Health(), LastError: lastError}
+		snap := web.Snapshot{ResolverOnly: !c.Userspace, Now: time.Now(), Started: started, Server: c.Server, DNS: c.DNS, AllowEdit: c.Web.AllowEdit, AllowReload: c.Web.AllowReload, Stats: h.Stats(), Resolvers: h.Health(), LastError: lastError}
+		if guest != nil {
+			_, bindings, stats := guest.Snapshot()
+			snap.Userspace = &stats
+			snap.Bindings = bindings
+			snap.Rules = c.Rules
+			snap.Gateway = c.Gateway
+			for _, e := range c.Egress {
+				x := web.Exit{Egress: e, Effective: e.Name}
+				idx, err := netstack.Interface(e.Interface)
+				if err != nil {
+					x.Error = err.Error()
+					x.Effective = ""
+				}
+				x.Index = idx
+				snap.Exits = append(snap.Exits, x)
+			}
+		}
+		return snap
 	}
-	failed := make(chan error, 6)
 	if c.Web.Listen.IsValid() {
 		ln, token, err := web.Listen(c.Web.Listen, dir)
 		if err != nil {
@@ -257,15 +316,18 @@ func runNative(ctx context.Context, c *config.Config, dir, path string) error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGHUP)
 	defer signal.Stop(signals)
-	defer serveDNS(ctx, udp, tcp, &secure, h, failed)()
 	go serveStatus(status, snapshot, failed)
-	slog.Info("macOS resolver ready", "dns", udp.LocalAddr().String(), "state", dir)
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case err := <-failed:
 			return err
+		case <-sweep:
+			if err := guest.Sweep(); err != nil {
+				return err
+			}
 		case <-signals:
 			if err := reload(); err != nil {
 				slog.Warn("reload failed", "error", err)

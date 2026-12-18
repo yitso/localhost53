@@ -19,8 +19,16 @@ go build -o localhost53 ./cmd/localhost53
 ```
 
 See the [macOS guide](docs/macos.md) for local testing, private LAN access,
-per-interface DNS and encrypted upstreams. Native macOS returns real
-addresses. Virtual IPs and gateway forwarding require Linux.
+per-interface DNS and encrypted upstreams. The resolver profile returns real
+addresses.
+
+## Experimental macOS userspace gateway
+
+One trusted local virtual Ethernet peer can use a [separate profile](configs/macos-userspace.yaml)
+for DNS, virtual IPs and IPv4 TCP/UDP forwarding through existing Mac sockets.
+Try the [offline demo and tests](docs/userspace.md) without sudo. The virtual
+addresses exist only inside the process. Physical LAN devices still need
+the Linux gateway for forwarding.
 
 ## Linux gateway
 
