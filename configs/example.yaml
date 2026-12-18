@@ -1,3 +1,8 @@
+# Optional local console. Read the login token from the private state directory.
+# web:
+#   listen: 127.0.0.1:8053
+#   allow_reload: false
+
 server:
   lan_interface: eth0
   address: 192.168.50.2/24

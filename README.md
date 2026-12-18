@@ -81,6 +81,41 @@ directory for each command. Keep it unchanged across restarts. Cleanup leaves
 leases on disk to protect clients with cached answers. Treat that file as
 private DNS history. Never copy active state between hosts.
 
+## Optional Web UI
+
+The [Chinese-language console](docs/web-ui.png) is embedded in the binary.
+The screenshot uses simulated traffic. No frontend build, CDN or separate
+service is required. The listener is disabled by default. Add this top-level
+section to your YAML and restart the daemon to enable it.
+
+```yaml
+web:
+  listen: 127.0.0.1:8053
+  allow_reload: false
+```
+
+Open [the local console](http://127.0.0.1:8053/) on the Linux host. Read
+the login token with `sudo cat /var/lib/localhost53/web.token` in a private
+terminal. With a custom state directory, read `web.token` there instead.
+Every start rotates the token. The browser keeps it in memory until logout
+or a page reload. Treat it as sensitive. The console shows client addresses,
+domain associations and network configuration.
+
+For a Linux VM, forward the port over SSH from your Mac. Replace the user
+and VM address below, keep the SSH session open, then open the same local URL.
+
+```sh
+ssh -N -L 127.0.0.1:8053:127.0.0.1:8053 user@192.168.50.2
+```
+
+The UI polls every five seconds. It displays DNS request and failure counts,
+cache hit rate, exit health, fallback decisions, mappings and active policy.
+The rule tester checks a hypothetical client, domain, real IP and transport
+against the loaded rules. It performs no network I/O and does not predict
+existing conntrack or lease decisions. Configuration stays in YAML.
+Set `allow_reload: true` explicitly to enable the confirmation button on
+the policy page. Reload uses the same validation and limits as SIGHUP.
+
 ## Limits
 
 * DNS-only steering misses hardcoded IPs, independent encrypted DNS, old

@@ -56,6 +56,25 @@ must be trusted local files.
   traffic. The local-address rule should remain first. Inspect third-party
   rules and mark usage manually. Conflict checks cannot infer all policies.
 
+### Local console
+
+Omit `web` to disable it. The only accepted listener is `127.0.0.1` with
+port 1024–65535. A private mode-0600 token file under the locked state
+directory authenticates requests. The console serves its static assets
+locally, rejects foreign Host and Origin values and sends no-store responses.
+The status endpoint projects the current in-memory generation without the
+ownership token or GeoIP database. It includes sensitive live bindings.
+The optional reload action is serialized with the netlink event loop.
+No configuration file upload or editing endpoint is exposed.
+
+With the console enabled, a 720-slot ring holds five-second counts over
+one hour. The UI aggregates these into 5, 15 or 60 second intervals.
+Totals reset on process start. Queries count admitted-format requests from
+allowed clients. Failures count SERVFAIL responses including capacity errors.
+The cache rate is hits divided by cache lookups. A CNAME or hint check may
+require more than one lookup. No extra query names are retained for charts.
+See [access and SSH instructions](../README.md#optional-web-ui).
+
 ### DNS
 
 * `enabled` turns on UDP and TCP port 53 bound to the LAN address and device.

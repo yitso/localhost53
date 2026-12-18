@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>localhost53</title>
+    <link rel="icon" href="/logo.svg" />
+    <link rel="stylesheet" href="/app.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <section id="login">
+      <form id="signin" class="card">
+        <div class="brand"><img width="40" height="40" src="/logo.svg" alt="" />localhost53</div>
+        <h1>登录网关控制台</h1>
+        <p>请输入服务启动时生成的访问令牌。令牌保存在网关状态目录下的 <code>web.token</code> 文件中。</p>
+        <label
+          >访问令牌<input
+            id="secret"
+            type="password"
+            required
+            autocomplete="off"
+            placeholder="粘贴本次启动的令牌"
+            maxlength="128"
+        /></label>
+        <button class="primary">登录</button>
+        <div id="login-error" role="alert"></div>
+      </form>
+    </section>
+    <div id="app" hidden>
+      <aside>
+        <a class="brand" href="#overview"><img width="35" height="35" src="/logo.svg" alt="" />localhost53</a>
+        <nav aria-label="主导航"></nav>
+        <div class="foot">
+          <div id="host"></div>
+          <button id="logout">退出登录</button>
+        </div>
+      </aside>
+      <main>
+        <header>
+          <div>
+            <h1 id="heading"></h1>
+            <div class="muted" id="uptime"></div>
+          </div>
+          <div class="actions">
+            <button id="live" title="暂停自动刷新" aria-pressed="true">实时更新</button>
+            <button id="refresh" title="立即刷新" aria-label="立即刷新"></button>
+            <button class="primary" id="simulate">策略试算</button>
+          </div>
+        </header>
+        <div id="offline" role="status" hidden></div>
+        <div id="alert" role="status" hidden></div>
+        <div id="view"></div>
+        <footer><span id="updated"></span><span>localhost53 · IPv4</span></footer>
+      </main>
+    </div>
+    <dialog id="trace">
+      <form id="evaluate">
+        <div class="row">
+          <h2>策略试算</h2>
+          <button type="button" class="close" aria-label="关闭">×</button>
+        </div>
+        <p>按输入的条件检查当前规则。仅模拟新连接的规则匹配，不查询 DNS 或发送实际流量。</p>
+        <label>客户端 IPv4<input id="client" required placeholder="192.168.50.100" /></label>
+        <label>域名（可选）<input id="domain" maxlength="253" placeholder="example.com" /></label>
+        <label>真实目标 IPv4<input id="destination" required placeholder="203.0.113.10" /></label>
+        <div class="pair">
+          <label
+            >协议<select id="protocol">
+              <option value="6">TCP</option>
+              <option value="17">UDP</option>
+              <option value="1">ICMP</option>
+            </select></label
+          >
+          <label>目标端口<input id="port" type="number" min="1" max="65535" value="443" required /></label>
+        </div>
+        <button class="primary">检查匹配结果</button>
+        <output id="result" aria-live="polite"></output>
+      </form>
+    </dialog>
+    <dialog id="reload-dialog">
+      <div class="row">
+        <h2>重新加载策略？</h2>
+        <button class="close" aria-label="关闭">×</button>
+      </div>
+      <p>
+        从启动时的 YAML 文件重新读取规则、GeoIP 和默认出口。校验失败时保留当前策略。已有映射保持原有选择。
+      </p>
+      <button id="apply" class="primary">确认重载</button>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

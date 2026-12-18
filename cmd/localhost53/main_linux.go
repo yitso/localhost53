@@ -20,6 +20,7 @@ import (
 	"github.com/yitso/localhost53/internal/dataplane"
 	"github.com/yitso/localhost53/internal/fakeip"
 	"github.com/yitso/localhost53/internal/resolver"
+	"github.com/yitso/localhost53/internal/web"
 	"golang.org/x/net/netutil"
 	"golang.org/x/sys/unix"
 )
@@ -82,6 +83,9 @@ func execute(args []string) error {
 		if c.DNS.Enabled {
 			fmt.Printf("UDP/TCP %s:53\n", c.Server.Address.Addr())
 		}
+		if c.Web.Listen.IsValid() {
+			fmt.Printf("Local Web UI http://%s (token %s/web.token, reload=%t)\n", c.Web.Listen, *dir, c.Web.AllowReload)
+		}
 		p := c.DNS.VIP
 		if p.Enabled {
 			fmt.Printf("ARP probe, then /32 aliases %s..%s\n", p.Start, p.End)
@@ -132,6 +136,15 @@ func run(c *config.Config, dir, path string) (result error) {
 		defer udp.Close()
 		defer tcp.Close()
 	}
+	var console net.Listener
+	var token string
+	if c.Web.Listen.IsValid() {
+		console, token, err = web.Listen(c.Web.Listen, dir)
+		if err != nil {
+			return err
+		}
+		defer console.Close()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	reload := make(chan os.Signal, 1)
@@ -144,8 +157,9 @@ func run(c *config.Config, dir, path string) (result error) {
 	defer func() { result = errors.Join(result, k.Cleanup()) }()
 	manager := fakeip.New(c, state, k)
 	failed := make(chan error, 2)
+	var h *resolver.Handler
 	if c.DNS.Enabled {
-		h := resolver.New(manager)
+		h = resolver.New(manager)
 		for _, srv := range []*dns.Server{{PacketConn: udp, UDPSize: 4096}, {Listener: tcp}} {
 			srv.Handler = h
 			srv.ReadTimeout = 3 * time.Second
@@ -153,6 +167,58 @@ func run(c *config.Config, dir, path string) (result error) {
 			go func() { failed <- srv.ActivateAndServe() }()
 			defer srv.Shutdown()
 		}
+	}
+	requests := make(chan chan error)
+	if console != nil {
+		started := time.Now()
+		ui := &web.Console{
+			Config: func() *config.Config { cfg, _ := manager.Snapshot(); return cfg },
+			Snapshot: func() web.Snapshot {
+				j, active := k.Snapshot()
+				cfg := j.Config
+				s := web.Snapshot{Now: time.Now(), Started: started, Server: cfg.Server, DNS: cfg.DNS, Gateway: cfg.Gateway, Bindings: j.Bindings, Rules: cfg.Rules, LastError: j.Error, AllowReload: cfg.Web.AllowReload}
+				if h != nil {
+					s.Stats = h.Stats()
+				}
+				for _, e := range cfg.Egress {
+					state := j.Health[e.Name]
+					s.Exits = append(s.Exits, web.Exit{Egress: e, Index: state.Index, ActiveSource: state.Source, NextHop: state.Gateway, Effective: active[e.Name].Name, Error: state.Error})
+				}
+				return s
+			},
+		}
+		if c.Web.AllowReload {
+			ui.Reload = func() error {
+				res := make(chan error, 1)
+				select {
+				case requests <- res:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				return <-res
+			}
+		}
+		server := ui.Server(token)
+		defer server.Close()
+		go func() {
+			if err := server.Serve(console); err != nil && ctx.Err() == nil {
+				slog.Warn("console stopped", "error", err)
+			}
+		}()
+		slog.Info("local console", "address", c.Web.Listen.String())
+	}
+	applyPolicy := func() error {
+		next, err := config.Load(path)
+		if err == nil {
+			err = manager.Reload(next)
+		}
+		if err != nil {
+			k.Record(err)
+			slog.Error("reload rejected", "error", err)
+		} else {
+			slog.Info("policy reloaded")
+		}
+		return err
 	}
 	links := make(chan nl.LinkUpdate, 32)
 	addresses := make(chan nl.AddrUpdate, 32)
@@ -193,16 +259,9 @@ func run(c *config.Config, dir, path string) (result error) {
 			}
 			dirty = true
 		case <-reload:
-			next, err := config.Load(path)
-			if err == nil {
-				err = manager.Reload(next)
-			}
-			if err != nil {
-				k.Record(err)
-				slog.Error("reload rejected", "error", err)
-			} else {
-				slog.Info("policy reloaded")
-			}
+			applyPolicy()
+		case res := <-requests:
+			res <- applyPolicy()
 		case <-tick.C:
 			if dirty || time.Since(last) >= 5*time.Second {
 				if err := k.Refresh(); err != nil {

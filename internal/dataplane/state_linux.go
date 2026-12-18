@@ -252,6 +252,13 @@ func (k *Kernel) Refresh() error {
 	return err
 }
 
+// Snapshot reads a single committed generation. Published configuration,
+// bindings and health maps are immutable and replaced as a whole.
+func (k *Kernel) Snapshot() (Journal, map[string]config.Egress) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.j, k.targets
+}
 func (k *Kernel) Available(name string) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()

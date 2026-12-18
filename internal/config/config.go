@@ -15,6 +15,7 @@ import (
 )
 
 type Config struct {
+	Web     Web
 	Server  Server
 	DNS     DNS
 	Gateway Gateway
@@ -24,6 +25,10 @@ type Config struct {
 	Geo     map[string][]netip.Prefix `yaml:"-" json:"-"`
 }
 
+type Web struct {
+	Listen      netip.AddrPort
+	AllowReload bool `yaml:"allow_reload"`
+}
 type Server struct {
 	LAN      string `yaml:"lan_interface"`
 	Address  netip.Prefix
@@ -178,6 +183,10 @@ func (s Server) Host(a netip.Addr) bool {
 }
 
 func (c *Config) validate() error {
+	w := c.Web
+	if (w.Listen.IsValid() && (w.Listen.Addr() != netip.MustParseAddr("127.0.0.1") || w.Listen.Port() < 1024)) || w.AllowReload && !w.Listen.IsValid() {
+		return fmt.Errorf("web.listen must be 127.0.0.1 with port 1024..65535 to enable the console")
+	}
 	s, d, p, g := c.Server, c.DNS, c.DNS.VIP, c.Gateway
 	if !iface.MatchString(s.LAN) || s.LAN == "lo" || !s.Host(s.Address.Addr()) || s.Address.Bits() < 8 || len(s.Clients) == 0 || len(s.Clients) > 64 || !prefixes(s.Clients) {
 		return fmt.Errorf("invalid LAN address, interface or allowed_clients")

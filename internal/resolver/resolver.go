@@ -30,6 +30,7 @@ type Handler struct {
 	slots   chan struct{}
 	mu      sync.Mutex
 	cache   map[string]entry
+	stats   counters
 }
 
 func New(m *fakeip.Manager) *Handler {
@@ -58,10 +59,12 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
 		fail(w, q, dns.RcodeRefused)
 		return
 	}
+	h.count(query)
 	select {
 	case h.slots <- struct{}{}:
 		defer func() { <-h.slots }()
 	default:
+		h.count(failure)
 		fail(w, q, dns.RcodeServerFailure)
 		return
 	}
@@ -79,8 +82,12 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
 	defer cancel()
 	r, err := h.resolve(ctx, q, src.Unmap())
 	if err != nil {
+		h.count(failure)
 		fail(w, q, dns.RcodeServerFailure)
 		return
+	}
+	if r.Rcode == dns.RcodeServerFailure {
+		h.count(failure)
 	}
 	r.Id = q.Id
 	r.Question = q.Question
@@ -126,8 +133,10 @@ func (h *Handler) lookup(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	hit := h.cache[key]
 	h.mu.Unlock()
 	if r := age(hit, time.Now()); r != nil {
+		h.count(cacheHit)
 		return r, nil
 	}
+	h.count(cacheMiss)
 	for _, up := range h.cfg.DNS.Upstream {
 		client := dns.Client{Net: "udp", Timeout: 1500 * time.Millisecond, UDPSize: 4096}
 		r, _, err := client.ExchangeContext(ctx, req, up.String())

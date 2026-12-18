@@ -20,6 +20,9 @@ func TestValidation(t *testing.T) {
 		{"ttl: 60", "ttl: -1"}, {"table: 10532", "table: 10531"}, {"id: 2", "id: 1"}, {"default_egress: home", "default_egress: none"},
 		{"10.20.0.0/24", "10.20.0.1/24"}, {"protocol: udp", "protocol: icmp"}, {"chatgpt.com", "bad..name"}, {"id: 1", "id: 1\n    fallback: home"},
 		{"mark_shift: 16", "mark_shift: 25"}, {"concurrency: 64", "concurrency: 0"},
+		{"server:", "web: {listen: '0.0.0.0:8053'}\nserver:"},
+		{"server:", "web: {listen: '127.0.0.1:53'}\nserver:"},
+		{"server:", "web: {allow_reload: true}\nserver:"},
 	} {
 		if _, err := Parse([]byte(strings.Replace(string(raw), p[0], p[1], 1))); err == nil {
 			t.Errorf("accepted %v", p)

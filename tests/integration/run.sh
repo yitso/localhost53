@@ -55,6 +55,7 @@ ns gw nft add table ip unrelated
 ns gw ip rule add priority 11234 fwmark 77 table 555
 ns gw ip addr add 192.168.50.220/32 dev eth0
 cat > "$dir/cfg" <<'YAML'
+web: {listen: 127.0.0.1:8053, allow_reload: true}
 server:
   lan_interface: eth0
   address: 192.168.50.2/24
@@ -98,6 +99,23 @@ ns other dig +tries=1 +time=2 @192.168.50.2 plain.test | grep REFUSED
 test "$(http client "$real")" = 192.168.50.100
 vip=$(ns client dig +tcp +short @192.168.50.2 selected.test)
 test "$vip" = 192.168.50.240
+console=http://127.0.0.1:8053
+token=$(cat "$dir/state/web.token")
+web() { ns gw curl --noproxy '*' -sS --max-time 4 -H "Authorization: Bearer $token" "$@"; }
+test "$(ns gw curl -so /dev/null --noproxy '*' -w '%{http_code}' "$console/api/status")" = 401
+if ns client curl -fsS --noproxy '*' --max-time 2 http://192.168.50.2:8053/; then exit 1; fi
+web -f "$console/api/status" | python3 -c '
+import json,sys
+s = json.load(sys.stdin)
+assert s["Bindings"]["Leases"][0]["VIP"] == "192.168.50.240"
+assert s["Stats"]["Total"]["Queries"] >= 2
+assert "Owner" not in s and s["Exits"][1]["Effective"] == "alt"
+'
+cp "$dir/cfg" "$dir/valid"
+echo "unknown_field: true" >> "$dir/cfg"
+test "$(web -X POST "$console/api/reload" -o /dev/null -w '%{http_code}')" = 422
+mv "$dir/valid" "$dir/cfg"
+test "$(web -X POST "$console/api/reload" -o /dev/null -w '%{http_code}')" = 204
 test "$(http client "$vip")" = 172.20.0.2
 ns client ip route show default | grep 192.168.50.1
 ns router ip route show | grep -v 192.168.50.0/24 && exit 1
@@ -105,6 +123,7 @@ if app run --config "$dir/cfg"; then exit 1; fi
 kill -KILL "$pid"
 wait "$pid" || true
 start
+test "$(web "$console/api/status" -o /dev/null -w '%{http_code}')" = 401
 test "$(http client "$vip")" = 172.20.0.2
 ns client ip route replace default via 192.168.50.2
 test "$(http client "$real")" = 192.168.50.2

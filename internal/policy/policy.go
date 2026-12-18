@@ -77,11 +77,17 @@ func Resolve(c *config.Config, src, dst netip.Addr, names []string) []Choice {
 }
 
 func Select(c *config.Config, src, dst netip.Addr, names []string, proto uint8, port uint16) string {
-	for _, r := range c.Rules {
+	name, _ := Trace(c, src, dst, names, proto, port)
+	return name
+}
+
+// Trace reports the first matching one-based rule, or zero for the default.
+func Trace(c *config.Config, src, dst netip.Addr, names []string, proto uint8, port uint16) (string, int) {
+	for i, r := range c.Rules {
 		m := r.Match
 		if (m.Protocol == "" || m.Number() == proto) && (len(m.Ports) == 0 || slices.Contains(m.Ports, port)) && Matches(c, m, src, dst, names) {
-			return r.Egress
+			return r.Egress, i + 1
 		}
 	}
-	return c.Gateway.Default
+	return c.Gateway.Default, 0
 }
