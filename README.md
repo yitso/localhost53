@@ -7,6 +7,20 @@
 A self-hosted DNS resolver for macOS and Linux, with a programmable IPv4
 gateway on Linux amd64 and arm64. Keep your router, DHCP and Wi-Fi.
 
+## Choose a connection mode
+
+| Mode | Client changes | Address returned for a selected name |
+| --- | --- | --- |
+| [Single IP / SNI](configs/sni.yaml) | DNS | Existing host IP. TCP TLS with visible SNI and optional HTTP. No address pool. |
+| [LAN](configs/example.yaml) | DNS | An explicitly reserved, directly reachable IPv4 address. |
+| [Routed](configs/routed.yaml) | DNS and gateway | A separate private range reached via localhost53. No LAN aliases for the pool. |
+
+Read the [mode guide](docs/address-modes.md) before deployment. The sample
+addresses do not establish ownership. The pool must have an explicit mode
+and bounds. LAN use requires reservation outside DHCP, a matching startup
+confirmation and successful conflict checks. If the pool overlaps an existing
+host or VPN, choose another range. Declare hidden ranges in `excluded_networks`.
+
 ## Native macOS DNS
 
 Run as an ordinary user with Go 1.26 or newer. The [Mac profile](configs/macos.yaml)
@@ -27,8 +41,10 @@ addresses.
 One trusted local virtual Ethernet peer can use a [separate profile](configs/macos-userspace.yaml)
 for DNS, virtual IPs and IPv4 TCP/UDP forwarding through existing Mac sockets.
 Try the [offline demo and tests](docs/userspace.md) without sudo. The virtual
-addresses exist only inside the process. Physical LAN devices still need
-the Linux gateway for forwarding.
+addresses exist only inside the process. For physical devices use the
+single-IP profile or evaluate the [external Ethernet bridge](docs/address-modes.md#experimental-macos-bridge-for-physical-clients)
+on a separately reserved gateway address. The bridge requires an existing
+trusted helper and explicit IP/MAC bindings.
 
 ## Linux gateway
 
@@ -42,7 +58,7 @@ route through. No client installation is needed.
 | DNS and gateway = 192.168.50.2 | The same virtual addresses work. Other off-LAN IPv4 packets use ordered rules and a default exit, including direct IP and encrypted tunnel outer packets. |
 
 The two client types can coexist on one LAN. For a gateway without virtual
-addresses, disable the pool and remove its bounds. Set `dns.enabled: false`
+addresses, disable the pool and remove its mode and bounds. Set `dns.enabled: false`
 for IP-only routing and remove domain rules. See the [example](configs/example.yaml)
 and the [architecture and policy reference](docs/architecture.md).
 
@@ -77,7 +93,7 @@ changes the host's interfaces, routes or forwarding sysctls.
 
 For full forwarding on a Mac mini, run Linux arm64 in a dedicated VM with a
 bridged LAN adapter. Verify client ARP reachability before deploying. The
-forwarding code requires Linux. A standard [Docker bridge](https://docs.docker.com/engine/network/drivers/bridge/)
+kernel data plane requires Linux. A standard [Docker bridge](https://docs.docker.com/engine/network/drivers/bridge/)
 puts containers on a separate network. Publishing port 53 alone leaves
 clients unable to reach the virtual addresses. Avoid privileged containers
 sharing host networking. A dedicated VM keeps routing changes inside the guest.
@@ -91,8 +107,8 @@ marks, return routes and the provider's forwarding policy.
 
 ## Deploy the Linux gateway
 
-1. Give the Linux host a stable LAN address. Reserve every virtual address
-   outside DHCP and other static assignments. Confirm ARP works between clients
+1. Give the Linux host a stable LAN address. For LAN mode, reserve every
+   virtual address outside DHCP and other static assignments. Confirm ARP works between clients
    and host. The daemon probes for conflicts before adding the /32 aliases.
    Sleeping hosts, packet loss and wireless isolation can hide conflicts.
    Without a reserved pool, DNS-only steering is unsafe and startup is rejected.
@@ -122,7 +138,9 @@ marks, return routes and the provider's forwarding policy.
    for initial testing. Keep port 53 free at the configured address.
 
 ```sh
-sudo ./localhost53 run --config config.yaml
+# Only for LAN pools. Set RESERVED to the already reserved START-END pair.
+sudo ./localhost53 run --config config.yaml --confirm-reserved "${RESERVED:?reserve the pool first}"
+# For routed or gateway-only configurations omit --confirm-reserved.
 # In another shell
 sudo ./localhost53 status
 # Send SIGHUP to reload policy. SIGINT or SIGTERM stops and cleans up.
@@ -191,8 +209,8 @@ state directory. Changes needing a restart are download-only. See the
   encrypted VPN contents or enterprise security policies. Local peers still
   communicate directly. There is no TLS interception, VPN service, DHCP,
   router configuration, subscription download or interface provisioning.
-* Virtual IPs need a reachable on-link pool, working ARP and compatible LAN
-  isolation policies. Budget one address per distinct name, real IP and
+* LAN pools need working ARP and compatible LAN isolation. Routed pools
+  need clients to use the gateway. Budget one address per distinct name, real IP and
   forwarding decision, including draining answers. A CDN can use many slots.
   Failed publication, exhaustion and unavailable strict exits return SERVFAIL.
 * Selected AAAA, HTTPS and SVCB queries receive an empty successful answer.

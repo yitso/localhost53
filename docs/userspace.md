@@ -1,6 +1,8 @@
 # Experimental macOS userspace gateway
 
-Use one trusted virtual Ethernet peer on the same Mac. Run as an ordinary
+The [mode guide](address-modes.md) covers single IP, routed pools and the
+optional external Ethernet bridge. These instructions use the isolated
+profile with one trusted virtual Ethernet peer on the same Mac. Run as an ordinary
 user. No PF, IP forwarding, aliases, DHCP, network extensions or changes to
 the host's DNS settings are needed. A phone on Wi-Fi cannot reach this link.
 
@@ -98,7 +100,7 @@ port mapping, IPv6 or transparent access to a physical LAN.
   upstreams. Explicit named DNS upstreams may use 127.0.0.1 on an unused
   high port. DNS discovery excludes local addresses. Guest-facing encrypted
   listeners are available in the separate resolver profile.
-* Only one /32 client is allowed on a private subnet. The relay rejects
+* The isolated socket accepts one /32 client on a private subnet. The relay rejects
   loopback, private, link-local, multicast, local host destinations and
   shared address space. Keep the guest trusted even with these filters.
   Host routes and third-party network software determine actual reachability.

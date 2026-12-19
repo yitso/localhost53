@@ -170,7 +170,48 @@ web:
     for _ in range(2):
         subprocess.run([binary, "cleanup", *args], check=True)
     assert sentinel.read_text() == "preserve"
-    print("macOS unprivileged loopback checks passed")
+    # Reuse only loopback sockets and a local fixture for a real SNI process.
+    # The application cannot initiate an outbound TCP connection in this test.
+    with socketserver.UDPServer((host, 0), Fixture) as upstream:
+        upstream.answer = socket.inet_aton(first)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        config.write_text(f"""mode: sni
+server: {{lan_interface: lo0, address: 127.0.0.1/32, allowed_clients: [127.0.0.1/32]}}
+dns:
+  port: {dns}
+  upstream: ["127.0.0.1:{upstream.server_address[1]}"]
+sni: {{https_port: {dot}, http_port: {doh}}}
+egress: [{{name: direct, interface: system}}]
+rules:
+  - match: {{domain_suffix: [selected.test]}}
+    egress: direct
+web: {{listen: 127.0.0.1:{web}, allow_reload: true}}
+""")
+        proc = subprocess.Popen(run)
+        try:
+            for _ in range(120):
+                if (state / "web.token").is_file():
+                    break
+                assert proc.poll() is None
+                time.sleep(.05)
+            assert status()["AddressMode"] == "sni"
+            assert api("trace", {"Client": host, "Domain": "selected.test"})["Egress"] == "direct"
+            with socket.create_connection((host, dns), timeout=3) as sock:
+                tcp_query(sock, "selected.test", host)
+            with socket.create_connection((host, dns), timeout=3) as sock:
+                tcp_query(sock, "notselected.test", first)
+            conn = http.client.HTTPConnection(host, doh, timeout=3)
+            conn.request("GET", "/", headers={"Host": "notselected.test"})
+            assert conn.getresponse().status == 403
+            conn.close()
+            with socket.create_connection((host, dot), timeout=3) as sock:
+                sock.sendall(b"no TLS")
+                assert not sock.recv(1)
+        finally:
+            proc.terminate()
+            assert proc.wait(timeout=10) == 0
+            upstream.shutdown()
+    print("macOS unprivileged resolver and SNI loopback checks passed")
 
 
 with tempfile.TemporaryDirectory(prefix="l53-") as tmp:

@@ -1,5 +1,8 @@
 # Architecture and configuration
 
+See [address modes and safety checks](address-modes.md) for single-IP SNI
+relaying on macOS and Linux, LAN reservations and routed pools.
+
 The [native macOS profile](macos.md) shares the resolver, DNS rules,
 encrypted listeners and Web console. It has a separate configuration
 decoder and returns responses before the address mapping stage. The
@@ -25,8 +28,10 @@ LAN --> conntrack --> classify --> DNAT --> ip rule --> forward --> SNAT
 
 The Go process handles DNS and programs Linux. No application data flows
 through Go. The existing router continues serving DHCP and routing ordinary
-clients. A virtual address belongs to the Linux LAN interface and responds to
-ARP without a static route on the router.
+clients. An on-link virtual address belongs to the Linux LAN interface and
+responds to ARP without a static route on the router. A routed virtual
+address is matched in prerouting without an alias. A forward hook at
+priority 9 drops any original packet still addressed to the routed pool.
 
 Only original-direction packets on the LAN from allowed IPv4 prefixes enter
 classification. Conntrack attaches at -200. At -151 a known connection
@@ -115,8 +120,8 @@ See [access and SSH instructions](../README.md#optional-web-ui).
   ages TTLs, caps retention at one hour and never holds synthesized records.
   Each request gets its own ID and advertised UDP size. Oversized UDP
   responses use TC. TCP clients can request complete answers.
-* `virtual_ip.enabled` requires inclusive `pool_start` and `pool_end` on
-  the LAN, at most 256 addresses. LAN interface names for aliases are
+* `virtual_ip.enabled` requires `mode: lan` or `mode: routed` and inclusive
+  `pool_start` and `pool_end`, at most 256 addresses. LAN interface names for aliases are
   limited to 12 bytes. `ttl` caps advertised seconds at 60 by default
   (1–3600). `grace` retains leases for 300 extra seconds (30–86400).
   Configure this for the slowest caches on the LAN. Do not put the router,
@@ -199,7 +204,9 @@ metric. Routes and policy rules use protocol 241. Existing foreign resources
 in required slots block startup. Reserve these identifiers for the entire
 lifetime of an installation. Do not add third-party rules to the owned table.
 
-After static and host checks, three ARP probes check unowned addresses.
+After static and host checks, three rounds of ARP probes check the LAN
+pool, including held addresses during crash recovery. The ongoing ARP
+monitor stops the daemon on conflicts. Routed addresses skip ARP.
 A closed classifier is installed before aliases and routes. The controller
 saves leases using fsync, rename and directory sync before publishing the
 complete ruleset in one nftables transaction. It answers only after kernel

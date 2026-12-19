@@ -5,8 +5,12 @@ Use the native binary for DNS policy, encrypted resolution, caching and the
 keeps its current DNS settings. Only clients that explicitly send queries
 to this listener use the service.
 
+For physical LAN clients using the existing Mac address, see
+[single-IP SNI](address-modes.md#single-ip-on-macos-or-linux). For LAN or
+routed addresses on macOS the experimental bridge requires an existing
+Ethernet socket and a separate gateway address.
 For a single local virtual client, see the [userspace gateway](userspace.md).
-For physical LAN addresses, connection tracking, NAT and per-flow traffic
+For kernel connection tracking, NAT and per-flow traffic
 routing, run the Linux gateway on a separate host or in a bridged Linux VM.
 Apple documents potential interference between application PF rules, macOS
 services and other products in [TN3165](https://developer.apple.com/documentation/technotes/tn3165-packet-filter-is-not-api).
@@ -131,5 +135,6 @@ python3 tests/integration/macos.py ./localhost53
 The [macOS integration test](../tests/integration/macos.py) uses Python 3,
 OpenSSL, a temporary certificate and two loopback DNS servers. It checks
 real UDP, TCP, DoT and DoH requests, policy changes, login-protected APIs,
-port collisions, duplicate starts and cleanup. It makes no external DNS
+port collisions, duplicate starts, SNI listener admission, single-IP DNS
+answers and cleanup. It makes no external DNS
 queries and requires no administrator privileges.
