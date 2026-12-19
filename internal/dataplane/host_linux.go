@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -48,11 +49,23 @@ func host(c *config.Config, owner string) (nl.Link, []netip.Addr, error) {
 		return nil, nil, err
 	}
 	if p.Enabled {
-		routes, err := nl.RouteList(lan, nl.FAMILY_V4)
+		routes, err := nl.RouteListFiltered(nl.FAMILY_V4, &nl.Route{}, nl.RT_FILTER_TABLE)
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, r := range routes {
+			if r.Dst != nil {
+				n, e := netip.ParsePrefix(r.Dst.String())
+				if e != nil {
+					return nil, nil, e
+				}
+				if p.LAN() && (n.Bits() > s.Address.Bits() || n.Bits() == s.Address.Bits() && r.LinkIndex != lan.Attrs().Index) && p.Overlaps(n) && r.Table != unix.RT_TABLE_LOCAL {
+					return nil, nil, fmt.Errorf("LAN pool overlaps host route %s", n)
+				}
+				if !p.LAN() && n.Bits() > 0 && p.Overlaps(n) {
+					return nil, nil, fmt.Errorf("routed pool conflicts with host route %s in table %d", n, r.Table)
+				}
+			}
 			if p.Contains(address(r.Gw)) {
 				return nil, nil, fmt.Errorf("pool contains existing LAN next hop %s", r.Gw)
 			}
@@ -77,8 +90,11 @@ func host(c *config.Config, owner string) (nl.Link, []netip.Addr, error) {
 				return nil, nil, fmt.Errorf("local gateway or probe: %s", ip)
 			}
 		}
+		if n, e := netip.ParsePrefix(a.IPNet.String()); e == nil && p.Overlaps(n) && (!p.LAN() || a.LinkIndex != lan.Attrs().Index) {
+			return nil, nil, fmt.Errorf("pool overlaps local interface %s", n)
+		}
 		if p.Contains(ip) {
-			if owner == "" || a.LinkIndex != lan.Attrs().Index || a.Label != alias(s, owner) || a.IPNet.String() != ip.String()+"/32" {
+			if !p.LAN() || owner == "" || a.LinkIndex != lan.Attrs().Index || a.Label != alias(s, owner) || a.IPNet.String() != ip.String()+"/32" {
 				return nil, nil, fmt.Errorf("local address conflict %s", ip)
 			}
 			held[ip] = true
@@ -89,7 +105,7 @@ func host(c *config.Config, owner string) (nl.Link, []netip.Addr, error) {
 	}
 	var missing []netip.Addr
 	for ip := p.Start; p.Contains(ip); ip = ip.Next() {
-		if !held[ip] {
+		if p.LAN() && !held[ip] {
 			missing = append(missing, ip)
 		}
 	}
@@ -101,6 +117,37 @@ func alias(s config.Server, owner string) string { return s.LAN + ":" + owner[:2
 // Probe only the explicitly reserved pool, with an unspecified sender IPv4.
 // A reply, an announcement or a concurrent probe aborts the entire batch.
 func probeARP(link nl.Link, ips []netip.Addr) error {
+	return checkARP(context.Background(), link, ips, nil)
+}
+
+// WatchLAN is armed before installing any alias. A later conflict aborts
+// the service so normal cleanup withdraws only our own network resources.
+func WatchLAN(ctx context.Context, c *config.Config) (<-chan error, error) {
+	p := c.DNS.VIP
+	if !p.LAN() {
+		return nil, nil
+	}
+	link, err := nl.LinkByName(c.Server.LAN)
+	if err != nil {
+		return nil, err
+	}
+	var ips []netip.Addr
+	for ip := p.Start; p.Contains(ip); ip = ip.Next() {
+		ips = append(ips, ip)
+	}
+	result := make(chan error, 1)
+	ready := make(chan struct{})
+	go func() { result <- checkARP(ctx, link, ips, ready) }()
+	select {
+	case err := <-result:
+		return nil, err
+	case <-ready:
+		return result, nil
+	}
+}
+
+func checkARP(ctx context.Context, link nl.Link, ips []netip.Addr, ready chan struct{}) error {
+	watch := ready != nil
 	if len(ips) == 0 {
 		return nil
 	}
@@ -124,16 +171,26 @@ func probeARP(link nl.Link, ips []netip.Addr) error {
 	copy(pkt, []byte{0, 1, 8, 0, 6, 4, 0, 1})
 	copy(pkt[8:], mac)
 	buf := make([]byte, 128)
-	for round := 0; round < 3; round++ {
-		for _, ip := range ips {
-			wanted[ip] = true
-			copy(pkt[24:], ip.AsSlice())
-			if err := unix.Sendto(fd, pkt, 0, to); err != nil {
-				return err
+	for _, ip := range ips {
+		wanted[ip] = true
+	}
+	if watch {
+		close(ready)
+	}
+	for round := 0; watch || round < 3; round++ {
+		if !watch {
+			for _, ip := range ips {
+				copy(pkt[24:], ip.AsSlice())
+				if err := unix.Sendto(fd, pkt, 0, to); err != nil {
+					return err
+				}
 			}
 		}
 		deadline := time.Now().Add(time.Second)
-		for time.Now().Before(deadline) {
+		for watch || time.Now().Before(deadline) {
+			if ctx.Err() != nil {
+				return nil
+			}
 			poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 			n, err := unix.Poll(poll, 100)
 			if err == unix.EINTR {
@@ -144,6 +201,9 @@ func probeARP(link nl.Link, ips []netip.Addr) error {
 			}
 			if n == 0 {
 				continue
+			}
+			if poll[0].Revents&unix.POLLIN == 0 {
+				return fmt.Errorf("ARP monitor stopped")
 			}
 			n, _, err = unix.Recvfrom(fd, buf, unix.MSG_DONTWAIT)
 			if err != nil {

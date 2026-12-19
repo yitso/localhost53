@@ -119,11 +119,14 @@ func (k *Kernel) Record(err error) {
 }
 
 func sameResources(a, b *config.Config) bool {
-	return reflect.DeepEqual(a.Server, b.Server) && reflect.DeepEqual(a.Egress, b.Egress) && a.DNS.VIP == b.DNS.VIP
+	return reflect.DeepEqual(a.Server, b.Server) && reflect.DeepEqual(a.Egress, b.Egress) && a.DNS.VIP == b.DNS.VIP && reflect.DeepEqual(a.Exclude, b.Exclude)
 }
 
 func (k *Kernel) Start(c *config.Config) (state fakeip.State, result error) {
 	j := k.j
+	if j.Config != nil && j.Config.DNS.VIP.Enabled && j.Config.DNS.VIP.Mode == "" {
+		j.Config.DNS.VIP.Mode = "lan"
+	}
 	if j.Config != nil && !sameResources(j.Config, c) {
 		if j.Installed || len(j.Bindings.Leases) > 0 {
 			return fakeip.State{}, errors.New("incompatible resources: drain leases and clean up before changing LAN, pool or egresses")
@@ -153,7 +156,17 @@ func (k *Kernel) Start(c *config.Config) (state fakeip.State, result error) {
 			return fakeip.State{}, err
 		}
 	}
-	if err := probeARP(lan, missing); err != nil {
+	probe := missing
+	if j.Installed && c.DNS.VIP.LAN() {
+		probe = nil
+		for ip := c.DNS.VIP.Start; c.DNS.VIP.Contains(ip); ip = ip.Next() {
+			probe = append(probe, ip)
+		}
+	}
+	if err := probeARP(lan, probe); err != nil {
+		if j.Installed {
+			err = errors.Join(err, k.Cleanup())
+		}
 		return fakeip.State{}, err
 	}
 	if !c.Gateway.Enabled || c.DNS.VIP.Enabled || !c.DNS.Enabled {
@@ -286,7 +299,8 @@ func (k *Kernel) Publish(c *config.Config, s fakeip.State) error {
 			if !l.Retired.IsZero() {
 				continue
 			}
-			if _, ok := local[l.Real]; ok || local[l.VIP] != alias(c.Server, j.Owner) {
+			label, bound := local[l.VIP]
+			if _, ok := local[l.Real]; ok || !c.DNS.VIP.Contains(l.VIP) || c.DNS.VIP.LAN() && label != alias(c.Server, j.Owner) || !c.DNS.VIP.LAN() && bound {
 				return fmt.Errorf("unsafe or unbound VIP destination")
 			}
 		}
@@ -339,7 +353,7 @@ func (k *Kernel) Cleanup() error {
 		}
 		for i, a := range as {
 			size, _ := a.Mask.Size()
-			if size == 32 && a.Label == alias(c.Server, j.Owner) && c.DNS.VIP.Contains(address(a.IP)) {
+			if c.DNS.VIP.LAN() && size == 32 && a.Label == alias(c.Server, j.Owner) && c.DNS.VIP.Contains(address(a.IP)) {
 				if err := nl.AddrDel(lan, &as[i]); err != nil {
 					return err
 				}

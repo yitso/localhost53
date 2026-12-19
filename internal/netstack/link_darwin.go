@@ -72,7 +72,7 @@ func makeStack(mac tcpip.LinkAddress, p netip.Prefix) (*stack.Stack, *channel.En
 
 func (g *Gateway) session(ctx context.Context, peer net.Conn) error {
 	c, _, _ := g.Snapshot()
-	s, ch, err := makeStack(gatewayMAC, c.Server.Address)
+	s, ch, err := makeStack(tcpip.LinkAddress(linkMAC(c)), c.Server.Address)
 	if err != nil {
 		return err
 	}
@@ -81,13 +81,18 @@ func (g *Gateway) session(ctx context.Context, peer net.Conn) error {
 	// terminate here and replies retain the destination IP seen by the guest.
 	for _, e := range []tcpip.Error{
 		s.SetPromiscuousMode(1, true), s.SetSpoofing(1, true),
-		s.AddStaticNeighbor(1, ipv4.ProtocolNumber, tcpip.AddrFrom4(c.Server.Clients[0].Addr().As4()), guestMAC),
 	} {
 		if e != nil {
 			return errors.New(e.String())
 		}
 	}
-	for ip := c.DNS.VIP.Start; c.DNS.VIP.Contains(ip); ip = ip.Next() {
+	for _, client := range c.Server.Clients {
+		ip := client.Addr()
+		if e := s.AddStaticNeighbor(1, ipv4.ProtocolNumber, tcpip.AddrFrom4(ip.As4()), tcpip.LinkAddress(clientMAC(c, ip))); e != nil {
+			return errors.New(e.String())
+		}
+	}
+	for ip := c.DNS.VIP.Start; c.DNS.VIP.LAN() && c.DNS.VIP.Contains(ip); ip = ip.Next() {
 		a := tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4(ip.As4()), PrefixLen: 32}
 		if e := s.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: a}, stack.AddressProperties{}); e != nil {
 			return errors.New(e.String())
@@ -126,25 +131,44 @@ func (g *Gateway) session(ctx context.Context, peer net.Conn) error {
 	g.stats.Connected = true
 	g.mu.Unlock()
 	defer func() { g.mu.Lock(); g.stats.Connected = false; g.mu.Unlock() }()
-	err = pump(ctx, peer, ch, func(frame []byte) bool { return allowed(c, frame) })
+	var collision error
+	err = pump(ctx, peer, ch, func(frame []byte) bool {
+		if collision == nil {
+			collision = conflict(c, frame)
+		}
+		if collision != nil {
+			cancel()
+			return false
+		}
+		return allowed(c, frame)
+	})
+	if collision != nil {
+		return collision
+	}
 	cancel()
 	return err
 }
 
 func allowed(c *config.Config, b []byte) bool {
-	if len(b) < 34 || string(b[6:12]) != guestMAC {
+	if len(b) < 34 {
 		return false
 	}
 	dest := string(b[:6])
+	gatewayMAC := linkMAC(c)
+	guestMAC := string(b[6:12])
+	authorized := func(src []byte) bool {
+		ip := netip.AddrFrom4([4]byte(src))
+		return c.Server.Allowed(ip) && clientMAC(c, ip) == guestMAC
+	}
 	switch binary.BigEndian.Uint16(b[12:14]) {
 	case 0x806:
 		if len(b) < 42 || dest != gatewayMAC && dest != "\xff\xff\xff\xff\xff\xff" || string(b[14:22]) != "\x00\x01\x08\x00\x06\x04\x00\x01" || string(b[22:28]) != guestMAC {
 			return false
 		}
 		target := netip.AddrFrom4([4]byte(b[38:42]))
-		return c.Server.Allowed(netip.AddrFrom4([4]byte(b[28:32]))) && (target == c.Server.Address.Addr() || c.DNS.VIP.Contains(target))
+		return authorized(b[28:32]) && (target == c.Server.Address.Addr() || c.DNS.VIP.LAN() && c.DNS.VIP.Contains(target))
 	case 0x800:
-		return dest == gatewayMAC && b[14]>>4 == 4 && (b[23] == 6 || b[23] == 17) && c.Server.Allowed(netip.AddrFrom4([4]byte(b[26:30])))
+		return dest == gatewayMAC && b[14]>>4 == 4 && (b[23] == 6 || b[23] == 17) && authorized(b[26:30])
 	}
 	return false
 }
@@ -177,16 +201,8 @@ func pump(ctx context.Context, peer net.Conn, ch *channel.Endpoint, accept func(
 		}
 	}()
 	for {
-		var size [4]byte
-		if _, err := io.ReadFull(peer, size[:]); err != nil {
-			return err
-		}
-		n := binary.BigEndian.Uint32(size[:])
-		if n < 14 || n > maxFrame {
-			return errors.New("invalid Ethernet frame length")
-		}
-		b := make([]byte, n)
-		if _, err := io.ReadFull(peer, b); err != nil {
+		b, err := readFrame(peer)
+		if err != nil {
 			return err
 		}
 		if accept != nil && !accept(b) {

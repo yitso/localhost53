@@ -137,7 +137,17 @@ func queryVIP(t *testing.T, c net.Conn, stream bool) netip.Addr {
 // The guest runs an independent IP stack. Only the final host connect is
 // redirected to local echo services. No interface or public network is used.
 func TestGuest(t *testing.T) {
+	for _, mode := range []string{"lan", "routed"} {
+		t.Run(mode, func(t *testing.T) { exerciseGuest(t, mode) })
+	}
+}
+func exerciseGuest(t *testing.T, mode string) {
 	c := example(t)
+	if mode == "routed" {
+		c.DNS.VIP.Mode = mode
+		c.DNS.VIP.Start = netip.MustParseAddr("172.30.53.1")
+		c.DNS.VIP.End = netip.MustParseAddr("172.30.53.20")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	real := netip.MustParseAddr("203.0.113.8")

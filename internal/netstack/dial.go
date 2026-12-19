@@ -10,7 +10,7 @@ import (
 	"github.com/yitso/localhost53/internal/resolver"
 )
 
-// Only existing macOS sockets leave the virtual network. Bind each explicitly
+// Connect through the host network stack. Bind each explicitly
 // selected interface before connect, without a fallback to host routing.
 func hostDial(ctx context.Context, network string, target netip.AddrPort, dev string) (net.Conn, error) {
 	if !public(target.Addr()) && !synthetic(target.Addr(), dev) {

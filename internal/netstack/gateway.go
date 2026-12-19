@@ -1,5 +1,4 @@
-// Package netstack relays IPv4 TCP and UDP from one private virtual Ethernet
-// peer. It never configures the host's network or attaches to a physical NIC.
+// Package netstack relays client connections through existing host sockets.
 package netstack
 
 import (
@@ -38,6 +37,7 @@ type Gateway struct {
 }
 
 type journal struct {
+	Bridge     *config.Bridge
 	HostFakeIP bool
 	Address    netip.Prefix
 	Client     netip.Prefix
@@ -47,7 +47,7 @@ type journal struct {
 }
 
 func identity(c *config.Config) journal {
-	return journal{HostFakeIP: c.HostFakeIP, Address: c.Server.Address, Client: c.Server.Clients[0], Pool: c.DNS.VIP, Exits: c.Egress}
+	return journal{Bridge: c.Bridge, HostFakeIP: c.HostFakeIP, Address: c.Server.Address, Client: c.Server.Clients[0], Pool: c.DNS.VIP, Exits: c.Egress}
 }
 
 func New(c *config.Config, dir string) (*Gateway, error) {
@@ -60,6 +60,9 @@ func New(c *config.Config, dir string) (*Gateway, error) {
 		var j journal
 		if err = json.Unmarshal(b, &j); err != nil {
 			return nil, err
+		}
+		if j.Pool.Enabled && j.Pool.Mode == "" {
+			j.Pool.Mode = "lan"
 		}
 		leases := j.Leases
 		j.Leases = nil
@@ -221,7 +224,7 @@ func (g *Gateway) reserve(src, dst netip.Addr, proto uint8, port uint16) (netip.
 	}
 }
 
-var benchmarkRange = netip.MustParsePrefix("198.18.0.0/15")
+var benchmarkRange = config.ProxySpace
 
 func synthetic(ip netip.Addr, dev string) bool {
 	return benchmarkRange.Contains(ip) && config.IsTunnel(dev)

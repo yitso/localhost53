@@ -1,0 +1,40 @@
+# Experimental. Supply an existing trusted bridged Ethernet socket.
+# Reserve the guest IP and the entire pool first. Use the actual client MAC.
+bridge:
+  interface: en0
+  socket: /var/run/localhost53/bridge.sock
+  mac: "02:00:00:00:53:01"
+  witness: 192.168.50.1
+  clients:
+    "192.168.50.100": "52:54:00:12:34:56"
+excluded_networks: [198.18.0.0/15]
+mode: userspace
+server:
+  address: 192.168.50.2/24
+  allowed_clients: [192.168.50.100/32]
+dns:
+  default_resolver: mac
+  resolvers:
+    - name: mac
+      type: system
+  virtual_ip:
+    enabled: true
+    mode: lan
+    pool_start: 192.168.50.240
+    pool_end: 192.168.50.243
+gateway:
+  enabled: true
+  default_egress: default
+egress:
+  - name: default
+    interface: system
+  # To pin new flows, add a named exit with an existing Mac interface.
+  # - name: wired
+  #   interface: en0
+rules:
+  - match:
+      domain_suffix: [example.com]
+    egress: default
+web:
+  listen: 127.0.0.1:8054
+  allow_reload: true

@@ -28,6 +28,8 @@ func ParseMac(b []byte) (*Config, error) {
 	}
 	var raw struct {
 		Mode       string
+		Exclude    []netip.Prefix `yaml:"excluded_networks"`
+		Bridge     *Bridge
 		HostFakeIP bool `yaml:"host_fake_ip"`
 		Server     struct {
 			Address netip.Prefix
@@ -54,9 +56,14 @@ func ParseMac(b []byte) (*Config, error) {
 		return nil, errors.New("userspace mode requires a read-only configuration file interface")
 	}
 	s, d := raw.Server, raw.DNS
-	c := &Config{Userspace: true, HostFakeIP: raw.HostFakeIP, Web: raw.Web, Server: Server{Address: s.Address, LAN: "virtual", Clients: s.Clients},
+	c := &Config{Userspace: true, Exclude: raw.Exclude, Bridge: raw.Bridge, HostFakeIP: raw.HostFakeIP, Web: raw.Web, Server: Server{Address: s.Address, LAN: "virtual", Clients: s.Clients},
 		DNS:   DNS{Port: 53, Enabled: true, Concurrency: d.Concurrency, Cache: d.Cache, VIP: d.VIP, DNSPolicy: d.DNSPolicy},
 		Rules: raw.Rules, Gateway: raw.Gateway, GeoFile: raw.GeoFile}
+	if raw.Bridge != nil {
+		if err := c.checkBridge(); err != nil {
+			return nil, err
+		}
+	}
 	hasTunnel := false
 	for _, e := range raw.Egress {
 		hasTunnel = hasTunnel || IsTunnel(e.Interface)
@@ -65,11 +72,16 @@ func ParseMac(b []byte) (*Config, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
-	if !s.Address.Masked().Addr().IsPrivate() || !lastIP(s.Address).IsPrivate() || len(s.Clients) != 1 || s.Clients[0].Bits() != 32 || !c.Server.Host(s.Clients[0].Addr()) || s.Clients[0].Addr() == s.Address.Addr() || d.VIP.Contains(s.Clients[0].Addr()) {
+	if !s.Address.Masked().Addr().IsPrivate() || !lastIP(s.Address).IsPrivate() || len(s.Clients) != 1 && raw.Bridge == nil {
 		return nil, errors.New("userspace mode requires a private virtual subnet and one distinct /32 client outside the pool")
 	}
 	if raw.HostFakeIP && (!hasTunnel || !d.VIP.Enabled || len(d.Resolvers) != 1 || d.Resolvers[0].Type != "system") {
 		return nil, errors.New("host_fake_ip requires a utun exit, a virtual pool and only the system DNS resolver")
+	}
+	for _, client := range s.Clients {
+		if client.Bits() != 32 || !c.Server.Host(client.Addr()) || client.Addr() == s.Address.Addr() || d.VIP.Contains(client.Addr()) {
+			return nil, errors.New("expected a distinct on-link /32 client outside the pool")
+		}
 	}
 	for _, r := range d.Resolvers {
 		if r.Egress != "" {

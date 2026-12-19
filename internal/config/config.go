@@ -15,9 +15,12 @@ import (
 )
 
 type Config struct {
-	HostFakeIP   bool `yaml:"-"`
-	Userspace    bool `yaml:"-"`
-	ResolverOnly bool `yaml:"-"`
+	SNI          SNI            `yaml:"-"`
+	Exclude      []netip.Prefix `yaml:"excluded_networks"`
+	Bridge       *Bridge        `yaml:"-"`
+	HostFakeIP   bool           `yaml:"-"`
+	Userspace    bool           `yaml:"-"`
+	ResolverOnly bool           `yaml:"-"`
 	Web          Web
 	Server       Server
 	DNS          DNS
@@ -52,6 +55,7 @@ type DNS struct {
 }
 
 type Pool struct {
+	Mode    string
 	Enabled bool
 	Start   netip.Addr `yaml:"pool_start"`
 	End     netip.Addr `yaml:"pool_end"`
@@ -137,6 +141,9 @@ func checkNode(n *yaml.Node) error {
 }
 
 func Parse(b []byte) (*Config, error) {
+	if sniProfile(b) {
+		return ParseResolver(b)
+	}
 	c := &Config{Server: Server{Shift: 16, Priority: 10530}, DNS: DNS{Concurrency: 64, Cache: 1024, VIP: Pool{TTL: 60, Grace: 300}}}
 	if err := decode(b, c); err != nil {
 		return nil, err
@@ -211,6 +218,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("invalid LAN address, interface or allowed_clients")
 	}
 	for _, n := range s.Clients {
+		if n.Bits() == 32 && p.Contains(n.Addr()) {
+			return fmt.Errorf("pool contains an allowed client %s", n)
+		}
 		if n.Bits() < s.Address.Bits() || !s.Address.Contains(n.Addr()) {
 			return fmt.Errorf("allowed_clients must be on LAN")
 		}
@@ -225,16 +235,19 @@ func (c *Config) validate() error {
 		return fmt.Errorf("invalid VIP ttl or grace")
 	}
 	if p.Enabled {
-		if !d.Enabled || !s.Host(p.Start) || !s.Host(p.End) || p.End.Less(p.Start) || p.Contains(s.Address.Addr()) || len(s.LAN) > 12 {
-			return fmt.Errorf("DNS VIP mode requires a safe on-link pool and LAN name <=12 bytes")
+		if !d.Enabled || !p.validRange(c) {
+			return fmt.Errorf("virtual_ip needs explicit mode lan (on-link) or routed (off-link private addresses and gateway enabled), and safe bounds")
 		}
 		for a, i := p.Start, 0; p.Contains(a); a, i = a.Next(), i+1 {
 			if i >= 256 {
 				return fmt.Errorf("pool exceeds 256 addresses")
 			}
 		}
-	} else if p.Start.IsValid() || p.End.IsValid() {
+	} else if p.Mode != "" || p.Start.IsValid() || p.End.IsValid() {
 		return fmt.Errorf("pool configured but disabled")
+	}
+	if err := c.checkExclusions(); err != nil {
+		return err
 	}
 	if d.Enabled && !p.Enabled && !g.Enabled {
 		return fmt.Errorf("DNS-only mode requires an on-link VIP pool")

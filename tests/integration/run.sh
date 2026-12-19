@@ -65,7 +65,7 @@ dns:
   enabled: true
   encrypted: {dot_port: 853, doh_port: 8443, certificate: $dir/cert, private_key: $dir/key}
   upstream: ["192.168.50.1:5353"]
-  virtual_ip: {enabled: true, pool_start: 192.168.50.240, pool_end: 192.168.50.241}
+  virtual_ip: {enabled: true, mode: lan, pool_start: 192.168.50.240, pool_end: 192.168.50.241}
 gateway: {enabled: true, default_egress: home}
 egress:
   - {name: home, interface: eth0, gateway: 192.168.50.1, id: 1, table: 10531}
@@ -74,9 +74,10 @@ rules:
   - match: {domain_suffix: [selected.test]}
     egress: alt
 YAML
+reserve=(--confirm-reserved 192.168.50.240-192.168.50.241)
 app() { ns gw ./localhost53 "$@" --state-dir "$dir/state"; }
 start() {
-  ip netns exec "$prefix-gw" ./localhost53 run --config "$dir/cfg" --state-dir "$dir/state" >>"$dir/log" 2>&1 &
+  ip netns exec "$prefix-gw" ./localhost53 run "${reserve[@]}" --config "$dir/cfg" --state-dir "$dir/state" >>"$dir/log" 2>&1 &
   pid=$!
   for i in {1..80}; do
     kill -0 "$pid" || return 1
@@ -91,8 +92,10 @@ sleep .3
 test "$(http other "$real")" = 192.168.50.101
 app validate --config "$dir/cfg"
 app plan --config "$dir/cfg"
+if app run --config "$dir/cfg" >"$dir/noreserve" 2>&1; then exit 1; fi
+grep 'confirm-reserved' "$dir/noreserve"
 ns other ip addr add 192.168.50.241/32 dev eth0
-if timeout 6 ip netns exec "$prefix-gw" ./localhost53 run --config "$dir/cfg" --state-dir "$dir/state" >"$dir/conflict" 2>&1; then exit 1; fi
+if timeout 6 ip netns exec "$prefix-gw" ./localhost53 run "${reserve[@]}" --config "$dir/cfg" --state-dir "$dir/state" >"$dir/conflict" 2>&1; then exit 1; fi
 cat "$dir/conflict"
 grep 'ARP conflict' "$dir/conflict"
 ns other ip addr del 192.168.50.241/32 dev eth0
@@ -121,7 +124,7 @@ test "$(web -X POST "$console/api/reload" -o /dev/null -w '%{http_code}')" = 204
 test "$(http client "$vip")" = 172.20.0.2
 ns client ip route show default | grep 192.168.50.1
 ns router ip route show | grep -v 192.168.50.0/24 && exit 1
-if app run --config "$dir/cfg"; then exit 1; fi
+if app run "${reserve[@]}" --config "$dir/cfg"; then exit 1; fi
 kill -KILL "$pid"
 wait "$pid" || true
 start
@@ -176,8 +179,24 @@ if http client "$real"; then exit 1; fi
 if http client "$vip"; then exit 1; fi
 test "$(http other "$real")" = 192.168.50.101
 app status
-kill -TERM "$pid"
-wait "$pid"
+# Simulate a sleeping static host waking after successful preflight. A
+# regular UDP send forces neighbour discovery in the isolated test LAN.
+ns other ip addr add 192.168.50.240/32 dev eth0
+ns other ip neigh flush dev eth0
+ns other python3 - <<'PY'
+import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.bind(("192.168.50.240", 0))
+    s.sendto(b"wake", ("192.168.50.2", 9999))
+PY
+for i in {1..60}; do
+  if ! kill -0 "$pid" 2>/dev/null; then break; fi
+  sleep .1
+done
+if kill -0 "$pid" 2>/dev/null || wait "$pid"; then exit 1; fi
+grep 'ARP conflict for 192.168.50.240' "$dir/log"
+if ns gw ip addr show eth0 | grep -q "$vip"; then exit 1; fi
+ns other ip addr del 192.168.50.240/32 dev eth0
 app cleanup
 app cleanup
 ns gw nft list table ip unrelated
@@ -185,6 +204,7 @@ ns gw ip rule show | grep 11234
 ns gw ip addr show eth0 | grep 192.168.50.220
 if ns gw ip addr show eth0 | grep -q "$vip"; then exit 1; fi
 if ns gw nft list table ip localhost53; then exit 1; fi
+reserve=()
 # A distinct gateway-only configuration exercises per-client DNS associations,
 # ordered source/port/GeoIP matches, a pinned TCP probe and explicit failover.
 ns gw ip link set eth1 up
@@ -234,4 +254,38 @@ if ns gw ip rule | grep -q 'proto 241'; then exit 1; fi
 for id in 10531 10532; do
   test -z "$(ns gw ip route show table "$id" 2>/dev/null || true)"
 done
+# A routed pool is reached via the client's existing test default route
+# through gw. No alias or static route is required for the synthetic subnet.
+mv "$dir/state" "$dir/associations"
+cat > "$dir/cfg" <<YAML
+server:
+  lan_interface: eth0
+  address: 192.168.50.2/24
+  allowed_clients: [192.168.50.100/32]
+dns:
+  enabled: true
+  upstream: ["192.168.50.1:5353"]
+  virtual_ip: {enabled: true, mode: routed, pool_start: 172.30.53.1, pool_end: 172.30.53.10}
+gateway: {enabled: true, default_egress: home}
+egress:
+  - {name: home, interface: eth0, gateway: 192.168.50.1, id: 1, table: 10531}
+  - {name: alt, interface: eth1, gateway: 172.20.0.1, id: 2, table: 10532}
+rules:
+  - match: {domain_suffix: [selected.test]}
+    egress: alt
+YAML
+ns gw ip route add blackhole 172.30.53.0/24 table 777
+if timeout 6 ip netns exec "$prefix-gw" ./localhost53 run --config "$dir/cfg" --state-dir "$dir/state" >"$dir/routed-conflict" 2>&1; then exit 1; fi
+grep 'routed pool conflicts' "$dir/routed-conflict"
+ns gw ip route del blackhole 172.30.53.0/24 table 777
+start
+vip=$(ns client dig +short @192.168.50.2 selected.test)
+test "$vip" = 172.30.53.1
+if ns gw ip -4 addr show | grep -q '172.30.53.'; then exit 1; fi
+test "$(http client "$vip")" = 172.20.0.2
+if http client 172.30.53.10; then exit 1; fi
+test "$(http other "$real")" = 192.168.50.101
+kill -TERM "$pid"
+wait "$pid"
+app cleanup
 echo "namespace checks passed"

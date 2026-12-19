@@ -25,7 +25,7 @@ const (
 )
 
 func (h *Handler) count(event int) {
-	if !h.cfg.Web.Listen.IsValid() && !h.cfg.ResolverOnly && !h.cfg.Userspace {
+	if !h.cfg.Web.Listen.IsValid() && !h.cfg.ResolverOnly && !h.cfg.Userspace && !h.cfg.SNI.Enabled() {
 		return
 	}
 	h.mu.Lock()

@@ -70,6 +70,7 @@ func (h *Handler) reset() {
 	clear(h.links)
 	h.mu.Lock()
 	clear(h.health)
+	clear(h.grants)
 	clear(h.cache)
 	h.mu.Unlock()
 }

@@ -26,6 +26,7 @@ type entry struct {
 }
 
 type Handler struct {
+	grants      map[grantKey]Grant
 	manager     *fakeip.Manager
 	cfg         *config.Config
 	slots       chan struct{}
@@ -105,6 +106,19 @@ func (h *Handler) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
 	if r.Rcode == dns.RcodeServerFailure {
 		h.count(failure)
 	}
+	// A proxy's private DNS mapping is meaningful only on this host.
+	// Never give it to a LAN client, including for an unmatched name.
+	if h.cfg.SNI.Enabled() || h.cfg.DNS.VIP.Enabled {
+		for _, section := range [][]dns.RR{r.Answer, r.Ns, r.Extra} {
+			for _, rr := range section {
+				if a, ok := rr.(*dns.A); ok && config.ProxySpace.Contains(ip(a)) {
+					h.count(failure)
+					fail(w, q, dns.RcodeServerFailure)
+					return
+				}
+			}
+		}
+	}
 	r.Id = q.Id
 	r.Question = q.Question
 	r.Compress = true
@@ -169,7 +183,7 @@ func (h *Handler) remember(r *dns.Msg, key string) (*dns.Msg, error) {
 	ttl := uint32(3600)
 	for _, section := range [][]dns.RR{r.Answer, r.Ns, r.Extra} {
 		for _, rr := range section {
-			if a, ok := rr.(*dns.A); ok && h.cfg.DNS.VIP.Contains(ip(a)) {
+			if a, ok := rr.(*dns.A); ok && (h.cfg.DNS.VIP.Contains(ip(a)) || h.cfg.DNS.VIP.Enabled && !h.cfg.HostFakeIP && config.ProxySpace.Contains(ip(a))) {
 				return nil, errors.New("upstream returned virtual address")
 			}
 			if rr.Header().Rrtype != dns.TypeOPT {
@@ -270,6 +284,9 @@ func (h *Handler) resolve(ctx context.Context, q *dns.Msg, src netip.Addr) (*dns
 	defer h.generation.RUnlock()
 	name, _ := policy.DNS(h.plan, src, q.Question[0].Name)
 	s := session{h, name}
+	if h.plan.SNI.Enabled() {
+		return s.singleIP(ctx, q, src)
+	}
 	if h.manager == nil {
 		return s.lookup(ctx, q)
 	}

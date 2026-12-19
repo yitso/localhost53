@@ -268,9 +268,15 @@ function systemFields() {
     ) +
     block(
       '虚拟地址池',
-      '必须预留整段地址，避开 DHCP 与其他设备。',
+      'LAN 需要预留整段地址并在启动时确认。Routed 需使用与现有网络无重叠的私网段并启用网关。切换为单 IP 请使用 sni.yaml 重启。',
       fieldGrid(
         field('dns.virtual_ip.enabled', '启用虚拟 IP', '', 'check'),
+        choose('dns.virtual_ip.mode', '地址模式', {
+          '': '关闭时留空',
+          lan: '局域网预留地址',
+          routed: '独立路由地址池',
+        }),
+        field('excluded_networks', '排除网段（含宿主机 Fake-IP）', '198.18.0.0/15', 'list'),
         field('dns.virtual_ip.pool_start', '起始地址'),
         field('dns.virtual_ip.pool_end', '结束地址'),
         field('dns.virtual_ip.ttl', 'TTL 上限（秒）', '60', 'number'),

@@ -60,11 +60,15 @@ let data,
   toastTimer;
 const view = $('view');
 function nativeView() {
-  delete pages.exits;
   delete pages.mappings;
-  delete pages.rules;
+  if (data.ResolverOnly) {
+    delete pages.exits;
+    delete pages.rules;
+  }
   pages.settings[1] = '服务配置';
-  $('trace-help').textContent = '检查当前 DNS 分流规则，不会发送查询。';
+  $('trace-help').textContent = data.ResolverOnly
+    ? '检查当前 DNS 分流规则，不会发送查询。'
+    : '按客户端和域名检查 DNS 与 SNI 出口，不会建立连接。';
   $('domain-title').textContent = '查询域名';
   $('domain').required = true;
   $('ip-field').hidden = $('transport-fields').hidden = true;
@@ -175,7 +179,7 @@ async function refresh() {
     $('secret').value = '';
     $('offline').hidden = true;
     $('live').classList.remove('lost');
-    if (data.ResolverOnly && pages.rules) nativeView();
+    if ((data.ResolverOnly || data.AddressMode === 'sni') && pages.mappings) nativeView();
     else render();
   } catch (e) {
     if (token && data) {
@@ -259,9 +263,13 @@ function metrics() {
       : metric(
           'maps',
           'violet',
-          '虚拟地址',
-          p.Enabled ? count(used, capacity) : '—',
-          p.Enabled ? '剩余 ' + (capacity - used) + ' 个地址' : '虚拟地址池未启用',
+          data.AddressMode === 'sni' ? '单 IP · SNI' : modeName(),
+          data.AddressMode === 'sni' ? fmt(data.Rules.length) : p.Enabled ? count(used, capacity) : '—',
+          data.AddressMode === 'sni'
+            ? '条域名策略 · 无需地址池'
+            : p.Enabled
+              ? '剩余 ' + (capacity - used) + ' 个地址'
+              : '虚拟地址池未启用',
         ) +
         metric(
           'exits',
@@ -345,12 +353,12 @@ function exitStatus(e) {
 }
 function exits(summary) {
   const list = data.Exits.map((e) => {
-    const identity = `<div class="identity">${symbol('plug')}<div><strong>${esc(e.Name)}</strong><div class="muted">${esc(e.Interface)} · ${esc(data.Userspace ? (e.Interface === 'system' ? '系统选路' : '绑定接口') : e.ActiveSource || '无地址')}</div></div></div>`;
+    const identity = `<div class="identity">${symbol('plug')}<div><strong>${esc(e.Name)}</strong><div class="muted">${esc(e.Interface)} · ${esc(data.Userspace || data.AddressMode === 'sni' ? (e.Interface === 'system' ? '系统选路' : '绑定接口') : e.ActiveSource || '无地址')}</div></div></div>`;
     const title = `<div class="row">${identity}${exitStatus(e)}</div>`;
     if (summary) return `<div class="exit">${title}</div>`;
-    if (data.Userspace)
+    if (data.Userspace || data.AddressMode === 'sni')
       return details(title, [
-        ['出口选择', e.Interface === 'system' ? '跟随 macOS 路由' : '仅使用指定接口'],
+        ['出口选择', e.Interface === 'system' ? '跟随系统路由' : '仅使用指定接口'],
         ['接口索引', e.Index || '系统选择'],
         ['连接失败时', '拒绝转发'],
         ...(e.Error ? [['错误', e.Error]] : []),
@@ -449,11 +457,30 @@ function rules() {
   const last = data.Gateway.Enabled ? tag(data.Gateway.Default) : '不转发';
   return `<section class="card"><div class="row table-heading"><h2>策略规则 · 首条匹配生效</h2>${data.AllowReload ? '<button id="reload">' + icon('refresh') + '重载策略</button>' : '<span class="muted">只读</span>'}</div>${grid(['顺序', '匹配条件', '出口'], rows + '<tr><td>默认</td><td>未命中规则的网关流量</td><td>' + last + '</td></tr>')}</section>`;
 }
+function modeName() {
+  return (
+    { lan: 'LAN · 同网段地址池', routed: 'Routed · 独立地址池', sni: '单 IP · SNI' }[data.AddressMode] ||
+    '虚拟地址池未启用'
+  );
+}
 function settings() {
+  if (data.AddressMode === 'sni')
+    return details('单 IP · SNI', [
+      ['接口与已有地址', data.Server.LAN + ' · ' + data.Server.Address],
+      ['允许的客户端', data.Server.Clients.join(', ')],
+      ['DNS 端口', data.DNS.Port],
+      ['TLS 透传端口', data.SNI.HTTPS],
+      ['HTTP 端口', data.SNI.HTTP || '关闭'],
+      ['连接条件', '同一客户端近期查询过该域名，且 SNI 或 Host 匹配'],
+      ['协议限制', '不支持 QUIC、隐藏目标名的 ECH 或无域名连接'],
+    ]);
   if (data.Userspace) {
     const u = data.Userspace;
     return details('macOS 用户态网关 · 实验性', [
-      ['虚拟客户端', u.Connected ? '已连接' : '等待连接'],
+      ['地址模式', modeName()],
+      ['接入方式', data.Server.LAN === 'virtual' ? '隔离虚拟网卡' : '外部桥接 · ' + data.Server.LAN],
+      ['地址池', data.DNS.VIP.Enabled ? data.DNS.VIP.Start + ' – ' + data.DNS.VIP.End : '关闭'],
+      ['以太网连接', u.Connected ? '已连接' : '等待连接'],
       ['允许的地址', data.Server.Clients.join(', ')],
       ['虚拟网关与 DNS', data.Server.Address],
       ['活跃连接', fmt(u.Active)],
@@ -486,7 +513,7 @@ function settings() {
       ['标记偏移', s.Shift + ' 位'],
     ]) +
     details('虚拟地址池', [
-      ['状态', p.Enabled ? '已启用' : '未启用'],
+      ['地址模式', modeName()],
       ['起始地址', p.Start],
       ['结束地址', p.End],
       ['TTL 上限', p.TTL + ' 秒'],
@@ -538,9 +565,13 @@ function render() {
     '已运行 ' +
     duration((Date.parse(data.Now) - Date.parse(data.Started)) / 1000) +
     ' · ' +
-    (data.Userspace
-      ? '用户态 · ' + (data.Userspace.Connected ? fmt(data.Userspace.Active) + ' 个连接' : '等待客户端')
-      : [data.DNS.Enabled ? 'DNS' : '', data.Gateway.Enabled ? 'IPv4 网关' : ''].filter(Boolean).join(' + '));
+    (data.AddressMode === 'sni'
+      ? modeName()
+      : data.Userspace
+        ? '用户态 · ' + (data.Userspace.Connected ? fmt(data.Userspace.Active) + ' 个连接' : '等待客户端')
+        : [data.DNS.Enabled ? 'DNS' : '', data.Gateway.Enabled ? 'IPv4 网关' : '']
+            .filter(Boolean)
+            .join(' + '));
   $('updated').textContent = '更新于 ' + clock(data.Now) + (live ? ' · 每 5 秒刷新' : '');
   $('alert').textContent = data.LastError || '';
   $('alert').hidden = !data.LastError;
@@ -555,7 +586,12 @@ function render() {
     overview: () =>
       data.ResolverOnly
         ? metrics() + chart() + dnsPolicies(data.DNS)
-        : metrics() + '<div class="split">' + chart() + exits(true) + '</div>' + mappings(true),
+        : metrics() +
+          '<div class="split">' +
+          chart() +
+          exits(true) +
+          '</div>' +
+          (data.AddressMode === 'sni' ? dnsPolicies(data.DNS) : mappings(true)),
     exits: () => exits(false),
     mappings: () => mappings(false),
     rules,

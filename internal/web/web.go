@@ -35,6 +35,8 @@ type Exit struct {
 	Effective, Error      string
 }
 type Snapshot struct {
+	AddressMode  string
+	SNI          config.SNI
 	ResolverOnly bool
 	Userspace    *netstack.Stats
 	Now, Started time.Time
@@ -173,7 +175,14 @@ func (c *Console) trace(w http.ResponseWriter, r *http.Request) {
 		}{name, n})
 		return
 	}
-	if !config.ValidIP(q.Destination) || cfg.Server.Address.Contains(q.Destination) || q.Protocol == 0 || ((q.Protocol == 6 || q.Protocol == 17) != (q.Port != 0)) {
+	if cfg.SNI.Enabled() {
+		if q.Domain == "" {
+			http.Error(w, "domain required", 400)
+			return
+		}
+		q.Destination = netip.Addr{}
+		q.Protocol, q.Port = 6, 443
+	} else if !config.ValidIP(q.Destination) || cfg.Server.Address.Contains(q.Destination) || q.Protocol == 0 || ((q.Protocol == 6 || q.Protocol == 17) != (q.Port != 0)) {
 		http.Error(w, "invalid client, destination or transport", 400)
 		return
 	}

@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package main
 
 import (
@@ -8,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -15,7 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const marker = "localhost53 macOS resolver v1\n"
+var marker = map[string]string{"darwin": "localhost53 macOS resolver v1\n", "linux": "localhost53 Linux SNI v1\n"}[runtime.GOOS]
 
 // The directory itself is the advisory lock. Do not adopt an existing directory
 // with unrelated data, or touch a socket while its owner is running.

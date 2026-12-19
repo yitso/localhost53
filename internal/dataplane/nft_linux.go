@@ -172,6 +172,11 @@ func (b *builder) compile(state fakeip.State, owner string) error {
 		}
 		vip := ops{ip(16), b.set(nft.TypeIPAddr, pool, false)}
 		b.add(in, vip, drop)
+		// After DNAT, no forwarded packet should still target a synthetic IP.
+		// Include clients without a lease and flows with stale connection marks.
+		if !p.LAN() {
+			b.add(b.chain("routed_guard", nft.ChainTypeFilter, nft.ChainHookForward, 9), lan, orig, vip, drop)
+		}
 		// A DNAT target must never become access to the gateway itself.
 		b.add(in, lan, orig, clients, ops{ct(expr.CtKeyMARK), bits(s.Mask(), 0), &expr.Cmp{Register: 1, Op: expr.CmpOpNeq, Data: word(0)}}, drop)
 		for _, l := range state.Leases {

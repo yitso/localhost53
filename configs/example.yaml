@@ -18,6 +18,7 @@ dns:
   cache_size: 1024
   virtual_ip:
     enabled: true
+    mode: lan
     pool_start: 192.168.50.240
     pool_end: 192.168.50.250
     ttl: 60

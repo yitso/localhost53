@@ -19,3 +19,7 @@ func (r Route) control(_, _ string, raw syscall.RawConn) error {
 	}
 	return err
 }
+
+func BoundInterface(name string, raw syscall.RawConn) error {
+	return (Route{Device: name}).control("", "", raw)
+}

@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -39,12 +40,27 @@ func execute(args []string) error {
 	}
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	path := f.String("config", "", "YAML configuration")
+	reserved := f.String("confirm-reserved", "", "exact physical address range reserved by administrator")
 	dir := f.String("state-dir", "/var/lib/localhost53", "persistent private state directory")
 	if err := f.Parse(args[1:]); err != nil {
 		return err
 	}
 	if f.NArg() != 0 {
 		return usage
+	}
+	_, nativeErr := os.Lstat(filepath.Join(*dir, "resolver.owner"))
+	if nativeErr == nil {
+		if args[0] == "status" {
+			return printStatus(*dir)
+		}
+		if args[0] == "cleanup" {
+			state, err := lockState(*dir, false)
+			if err != nil {
+				return err
+			}
+			defer state.Close()
+			return cleanSocket(*dir)
+		}
 	}
 	switch args[0] {
 	case "status":
@@ -83,6 +99,10 @@ func execute(args []string) error {
 		fmt.Println("configuration valid")
 		return nil
 	case "plan":
+		if c.SNI.Enabled() {
+			planNative(c)
+			return nil
+		}
 		fmt.Printf("nft table ip localhost53: classify, translate, guard, source, local on %s, mask %#x\n", c.Server.LAN, c.Server.Mask())
 		if c.DNS.Enabled {
 			fmt.Printf("UDP/TCP %s:53\n", c.Server.Address.Addr())
@@ -97,7 +117,9 @@ func execute(args []string) error {
 			fmt.Printf("Local Web UI http://%s (token %s/web.token, reload=%t, edit=%t)\n", c.Web.Listen, *dir, c.Web.AllowReload, c.Web.AllowEdit)
 		}
 		p := c.DNS.VIP
-		if p.Enabled {
+		if p.Mode == "routed" {
+			fmt.Printf("Routed pool %s..%s (no aliases or ARP)\n", p.Start, p.End)
+		} else if p.LAN() {
 			fmt.Printf("ARP probe, then /32 aliases %s..%s\n", p.Start, p.End)
 		}
 		for _, e := range c.Egress {
@@ -105,6 +127,17 @@ func execute(args []string) error {
 		}
 		fmt.Printf("%d ordered rules, gateway=%t, default=%s, journal %s/state.json, no sysctl writes\n", len(c.Rules), c.Gateway.Enabled, c.Gateway.Default, *dir)
 		return nil
+	}
+	if err := c.Confirm(*reserved); err != nil {
+		return err
+	}
+	if c.SNI.Enabled() {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		return runNative(ctx, c, *dir, *path, nil)
+	}
+	if nativeErr == nil {
+		return errors.New("use a separate state directory for kernel mode")
 	}
 	return run(c, *dir, *path)
 }
@@ -157,6 +190,10 @@ func run(c *config.Config, dir, path string) (result error) {
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
+	conflicts, err := dataplane.WatchLAN(ctx, c)
+	if err != nil {
+		return err
+	}
 	state, err := k.Start(c)
 	if err != nil {
 		return err
@@ -223,7 +260,7 @@ func run(c *config.Config, dir, path string) (result error) {
 			Snapshot: func() web.Snapshot {
 				j, active := k.Snapshot()
 				cfg := j.Config
-				s := web.Snapshot{Now: time.Now(), Started: started, Server: cfg.Server, DNS: cfg.DNS, Gateway: cfg.Gateway, Bindings: j.Bindings, Rules: cfg.Rules, LastError: j.Error, AllowReload: cfg.Web.AllowReload, AllowEdit: cfg.Web.AllowEdit}
+				s := web.Snapshot{AddressMode: cfg.AddressMode(), Now: time.Now(), Started: started, Server: cfg.Server, DNS: cfg.DNS, Gateway: cfg.Gateway, Bindings: j.Bindings, Rules: cfg.Rules, LastError: j.Error, AllowReload: cfg.Web.AllowReload, AllowEdit: cfg.Web.AllowEdit}
 				if h != nil {
 					s.Stats = h.Stats()
 					s.Resolvers = h.Health()
@@ -288,6 +325,8 @@ func run(c *config.Config, dir, path string) (result error) {
 				routes = nil
 			}
 			dirty = true
+		case conflict := <-conflicts:
+			return conflict
 		case <-reload:
 			applyPolicy()
 		case req := <-requests:
@@ -296,6 +335,9 @@ func run(c *config.Config, dir, path string) (result error) {
 			if dirty || time.Since(last) >= 5*time.Second {
 				if err := k.Refresh(); err != nil {
 					k.Record(err)
+					if c.DNS.VIP.Enabled {
+						return fmt.Errorf("VIP reconciliation: %w", err)
+					}
 					slog.Error("reconcile", "error", err)
 				}
 				last = time.Now()
