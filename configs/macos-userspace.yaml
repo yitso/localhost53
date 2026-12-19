@@ -1,0 +1,31 @@
+# One virtual Ethernet peer only. No host LAN, virtual IP or DNS changes.
+mode: userspace
+server:
+  address: 10.53.0.1/24
+  allowed_clients: [10.53.0.2/32]
+dns:
+  default_resolver: mac
+  resolvers:
+    - name: mac
+      type: system
+  virtual_ip:
+    enabled: true
+    mode: lan
+    pool_start: 10.53.0.200
+    pool_end: 10.53.0.239
+gateway:
+  enabled: true
+  default_egress: default
+egress:
+  - name: default
+    interface: system
+  # To pin new flows, add a named exit with an existing Mac interface.
+  # - name: wired
+  #   interface: en0
+rules:
+  - match:
+      domain_suffix: [example.com]
+    egress: default
+web:
+  listen: 127.0.0.1:8054
+  allow_reload: true

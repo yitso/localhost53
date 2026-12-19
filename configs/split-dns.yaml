@@ -1,0 +1,66 @@
+# Example only. Substitute your own LAN, upstreams and exits.
+web:
+  listen: 127.0.0.1:8053
+  allow_edit: true
+  allow_reload: true
+server:
+  lan_interface: eth0
+  address: 192.168.50.2/24
+  allowed_clients: [192.168.50.0/24]
+dns:
+  enabled: true
+  default_resolver: home-dns
+  resolvers:
+    - name: home-dns
+      type: interface
+      interface: eth0
+      fallback: router
+    - name: router
+      type: udp
+      address: 192.168.50.1:53
+    - name: private
+      type: doh
+      url: https://cloudflare-dns.com/dns-query
+      bootstrap: [1.1.1.1, 1.0.0.1]
+      egress: secondary
+      fallback: encrypted-backup
+    - name: encrypted-backup
+      type: dot
+      address: 8.8.8.8:853
+      server_name: dns.google
+      egress: secondary
+    - name: host-dns
+      type: system
+  rules:
+    - match:
+        domain_suffix: [openai.com, chatgpt.com]
+      resolver: private
+    - match:
+        domain: [github.com]
+        source: [192.168.50.100/32]
+      resolver: encrypted-backup
+  virtual_ip:
+    enabled: true
+    mode: lan
+    pool_start: 192.168.50.240
+    pool_end: 192.168.50.250
+gateway:
+  enabled: true
+  default_egress: home
+egress:
+  - name: home
+    interface: eth0
+    gateway: 192.168.50.1
+    table: 10531
+    id: 1
+  - name: secondary
+    interface: eth1
+    table: 10532
+    id: 2
+rules:
+  - match:
+      domain_suffix: [openai.com, chatgpt.com]
+    egress: secondary
+  - match:
+      domain: [github.com]
+    egress: home

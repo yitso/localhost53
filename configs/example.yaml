@@ -1,0 +1,53 @@
+# Optional local console. Read the login token from the private state directory.
+# web:
+#   listen: 127.0.0.1:8053
+#   allow_reload: false
+#   allow_edit: false
+
+server:
+  lan_interface: eth0
+  address: 192.168.50.2/24
+  allowed_clients: [192.168.50.0/24]
+  mark_shift: 16
+  rule_priority: 10530
+
+dns:
+  enabled: true
+  upstream: ["1.1.1.1:53", "8.8.8.8:53"]
+  concurrency: 64
+  cache_size: 1024
+  virtual_ip:
+    enabled: true
+    mode: lan
+    pool_start: 192.168.50.240
+    pool_end: 192.168.50.250
+    ttl: 60
+    grace: 300
+
+gateway:
+  enabled: true
+  default_egress: home
+
+egress:
+  - name: home
+    interface: eth0
+    gateway: 192.168.50.1
+    table: 10531
+    id: 1
+  - name: secondary
+    interface: eth1
+    table: 10532
+    id: 2
+
+rules:
+  - match:
+      domain_suffix: [chatgpt.com, openai.com, oaistatic.com, oaiusercontent.com]
+    egress: secondary
+  - match:
+      cidr: [10.20.0.0/24]
+    egress: secondary
+  - match:
+      source: [192.168.50.100/32]
+      protocol: udp
+      ports: [123]
+    egress: home

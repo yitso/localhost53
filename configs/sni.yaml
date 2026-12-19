@@ -1,0 +1,22 @@
+# Use the host's existing LAN address and a specific client. No address pool.
+mode: sni
+server:
+  lan_interface: en0  # e.g. eth0 on Linux
+  address: 192.168.50.2/24
+  allowed_clients: [192.168.50.100/32]
+dns:
+  port: 53
+  default_resolver: host
+  resolvers:
+    - {name: host, type: system}
+sni:
+  https_port: 443
+  http_port: 80  # optional
+egress:
+  - {name: direct, interface: system}
+rules:
+  - match: {domain_suffix: [example.com]}
+    egress: direct
+web:
+  listen: 127.0.0.1:8055
+  allow_reload: true
